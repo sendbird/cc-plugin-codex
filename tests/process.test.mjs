@@ -451,6 +451,10 @@ describe("validateProcessIdentity", () => {
     assert.equal(validateProcessIdentity(12345, "Mon Oct 26 09:04:15 2026     /bin/zsh", { identityImpl }), false);
     assert.equal(validateProcessIdentity(12345, "Mon Oct 26 09:04:16 20260", { identityImpl }), false);
     assert.equal(validateProcessIdentity(12345, "  anything", { identityImpl: () => "" }), false);
+    // ctime pads a single-digit day (`Mon Dec  7`), so this must not match Dec 17.
+    const paddedDay = () => "Mon Dec  7 12:17:13 2026";
+    assert.equal(validateProcessIdentity(12345, "Mon Dec  7 12:17:13 2026     /bin/zsh", { identityImpl: paddedDay }), true);
+    assert.equal(validateProcessIdentity(12345, "Mon Dec 17 12:17:13 2026     /bin/zsh", { identityImpl: paddedDay }), false);
   });
 
   it("keeps a failed identity probe that is not a denial classified as dead", () => {
