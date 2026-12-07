@@ -992,8 +992,8 @@ function startMockProvider({
             "parent turn should instruct the forwarding child to inherit the parent model instead of pinning a Codex model"
           );
 
+          // Fallback metadata for mock-model lists no reasoning levels, so Codex rejects medium.
           const spawnArgs = {
-            reasoning_effort: "medium",
             message:
               spawnMessage ??
               "You are a transient forwarding worker for Claude Code rescue.\n" +
