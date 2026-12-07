@@ -544,6 +544,23 @@ function buildShellArgs(toolName, command, cwd = PROJECT_ROOT) {
   };
 }
 
+function bodyContainsRaw(body, needle) {
+  const stack = [body];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (typeof value === "string") {
+      if (value.includes(needle)) {
+        return true;
+      }
+    } else if (Array.isArray(value)) {
+      stack.push(...value);
+    } else if (value && typeof value === "object") {
+      stack.push(...Object.values(value));
+    }
+  }
+  return false;
+}
+
 function extractOutputText(body, callId) {
   function extractText(value) {
     if (typeof value === "string") {
@@ -911,13 +928,33 @@ function startMockProvider({
       }
 
       try {
-        const responseIndex = requests.filter(
-          (entry) => entry.method === "POST"
-        ).length;
+        // Auxiliary POSTs such as /v1/analytics/codex/turn-costs share this base URL.
+        // Advance from tool receipts, same as startDirectSkillProvider.
+        if (body?.client_metadata?.["x-openai-subagent"] === "memory_consolidation") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(formatSse([
+            eventCreated("resp-fixture-memory"),
+            eventAssistantMessage("msg-fixture-memory", "No fixture memory changes."),
+            eventCompleted("resp-fixture-memory"),
+          ]));
+          return;
+        }
         const bodyText = JSON.stringify(body);
+        let phase = "parent-init";
+        if (extractOutputText(body, waitCallId) !== null) {
+          phase = "parent-final";
+        } else if (extractOutputText(body, spawnCallId) !== null) {
+          phase = "parent-followup";
+        } else if (extractOutputText(body, shellCallId) !== null) {
+          phase = "child-final";
+        } else if (bodyContainsRaw(body, taskCommand)) {
+          // JSON.stringify escapes the command quotes, so match the raw input text.
+          // The parent skill names <plugin-root>, not this absolute command.
+          phase = "child-shell";
+        }
         let events;
 
-        if (responseIndex === 1) {
+        if (phase === "parent-init") {
           phases.push("parent-init");
           const serializedUserRequest = JSON.stringify(userRequest).slice(1, -1);
           assert.ok(
@@ -987,7 +1024,7 @@ function startMockProvider({
             ),
             eventCompleted("resp-parent-1"),
           ];
-        } else if (responseIndex === 2) {
+        } else if (phase === "child-shell") {
           phases.push("child-shell");
           assert.ok(
             bodyText.includes(COMPANION_SCRIPT),
@@ -1073,7 +1110,7 @@ function startMockProvider({
             ),
             eventCompleted("resp-child-1"),
           ];
-        } else if (responseIndex === 3) {
+        } else if (phase === "child-final") {
           phases.push("child-final");
           childRenderedOutput =
             notificationMessage ??
@@ -1084,7 +1121,7 @@ function startMockProvider({
             eventAssistantMessage("msg-child-2", childRenderedOutput.trimEnd()),
             eventCompleted("resp-child-2"),
           ];
-        } else if (responseIndex === 4) {
+        } else if (phase === "parent-followup") {
           const toolNames = getToolNames(body);
           const hasNotification = bodyText.includes("<subagent_notification>");
           if (toolNames.includes("wait_agent") || toolNames.includes("wait")) {
@@ -1134,7 +1171,7 @@ function startMockProvider({
           } else {
             throw new Error("parent follow-up should either expose a wait tool or include a subagent notification");
           }
-        } else if (responseIndex === 5) {
+        } else if (phase === "parent-final") {
           phases.push("parent-final");
           assert.ok(
             typeof childRenderedOutput === "string" && childRenderedOutput.trim(),
@@ -1162,7 +1199,7 @@ function startMockProvider({
             eventCompleted("resp-parent-3"),
           ];
         } else {
-          throw new Error(`Unexpected POST /v1/responses call #${responseIndex}`);
+          throw new Error(`Unexpected rescue phase ${phase}`);
         }
 
         res.writeHead(200, { "content-type": "text/event-stream" });
@@ -1338,6 +1375,8 @@ describe("Codex rescue-skill E2E", () => {
       const acceptedPhaseSequences = [
         ["parent-init", "child-shell", "child-final"],
         ["parent-init", "child-shell", "child-final", "parent-wait", "parent-final"],
+        // spawn_agent returns before the child model calls, so the parent wait overlaps the child.
+        ["parent-init", "parent-wait", "child-shell", "child-final", "parent-final"],
       ];
       assert.ok(
         acceptedPhaseSequences.some(
@@ -1904,7 +1943,7 @@ describe("Codex direct-skill E2E", () => {
         "Do not request a shell session id, poll a shell session later, or return before the command exits.\n" +
         "If the shell tool is exec_command, call it once in non-interactive mode and wait for exit in that same call.\n" +
         "Use sandbox_permissions: \"require_escalated\" with the justification Allow the Claude Code companion to contact the Claude API for this requested review. Do not first try the companion command in the default network-disabled sandbox.\n" +
-        "If the command succeeds and a parent thread id is available, send exactly this notification to the parent thread before finishing: " +
+        "If the command succeeds and a parent thread id is available, call send_input({ target: <parent-thread-id>, message: <steering-message> }) once before finishing: " +
         JSON.stringify(notificationMessage) + "\n" +
         "Use that same sentence as your own final assistant message.\n" +
         "If the command fails, return only the command stdout if any, otherwise a terse failure note.\n\n" +
@@ -2118,7 +2157,7 @@ describe("Codex direct-skill E2E", () => {
         "Do not request a shell session id, poll a shell session later, or return before the command exits.\n" +
         "If the shell tool is exec_command, call it once in non-interactive mode and wait for exit in that same call.\n" +
         "Use sandbox_permissions: \"require_escalated\" with the justification Allow the Claude Code companion to contact the Claude API for this requested review. Do not first try the companion command in the default network-disabled sandbox.\n" +
-        "If the command succeeds and a parent thread id is available, send exactly this notification to the parent thread before finishing: " +
+        "If the command succeeds and a parent thread id is available, call send_input({ target: <parent-thread-id>, message: <steering-message> }) once before finishing: " +
         JSON.stringify(notificationMessage) + "\n" +
         "Use that same sentence as your own final assistant message.\n" +
         "If the command fails, return only the command stdout if any, otherwise a terse failure note.\n\n" +
