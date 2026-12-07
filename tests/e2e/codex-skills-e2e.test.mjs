@@ -337,8 +337,44 @@ rl.on("line", (line) => {
   };
 }
 
+function writeMockModelCatalog(codexHome) {
+  // Codex 0.174 validates spawn_agent reasoning_effort against this catalog
+  // (child_config.rs), including when fallback metadata would otherwise be synthetic.
+  const catalogPath = path.join(codexHome, "mock-model-catalog.json");
+  fs.writeFileSync(
+    catalogPath,
+    JSON.stringify({
+      models: [
+        {
+          slug: "mock-model",
+          display_name: "Mock model",
+          description: "Fixture model that advertises medium reasoning.",
+          supported_reasoning_levels: [
+            { effort: "medium", description: "Medium" },
+          ],
+          shell_type: "unified_exec",
+          visibility: "list",
+          supported_in_api: true,
+          priority: 1,
+          default_reasoning_summary: "auto",
+          support_verbosity: false,
+          default_verbosity: null,
+          apply_patch_tool_type: null,
+          model_messages: {
+            instructions_template: "You are a mock model for e2e.",
+          },
+          truncation_policy: { mode: "bytes", limit: 200000 },
+          experimental_supported_tools: [],
+        },
+      ],
+    })
+  );
+  return catalogPath;
+}
+
 function writeConfigToml(testEnv, port) {
   const configFile = path.join(testEnv.codexHome, "config.toml");
+  const catalogPath = writeMockModelCatalog(testEnv.codexHome);
   const existing = fs.existsSync(configFile)
     ? fs.readFileSync(configFile, "utf8").trim()
     : "";
@@ -348,6 +384,7 @@ function writeConfigToml(testEnv, port) {
 approval_policy = "never"
 sandbox_mode = "workspace-write"
 model_provider = "mock_provider"
+model_catalog_json = ${JSON.stringify(catalogPath)}
 
 ${existing}
 
@@ -992,8 +1029,8 @@ function startMockProvider({
             "parent turn should instruct the forwarding child to inherit the parent model instead of pinning a Codex model"
           );
 
-          // Fallback metadata for mock-model lists no reasoning levels, so Codex rejects medium.
           const spawnArgs = {
+            reasoning_effort: "medium",
             message:
               spawnMessage ??
               "You are a transient forwarding worker for Claude Code rescue.\n" +
