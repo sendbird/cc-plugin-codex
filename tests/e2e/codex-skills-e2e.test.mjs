@@ -337,8 +337,44 @@ rl.on("line", (line) => {
   };
 }
 
+function writeMockModelCatalog(codexHome) {
+  // Codex 0.174 validates spawn_agent reasoning_effort against this catalog
+  // (child_config.rs), including when fallback metadata would otherwise be synthetic.
+  const catalogPath = path.join(codexHome, "mock-model-catalog.json");
+  fs.writeFileSync(
+    catalogPath,
+    JSON.stringify({
+      models: [
+        {
+          slug: "mock-model",
+          display_name: "Mock model",
+          description: "Fixture model that advertises medium reasoning.",
+          supported_reasoning_levels: [
+            { effort: "medium", description: "Medium" },
+          ],
+          shell_type: "unified_exec",
+          visibility: "list",
+          supported_in_api: true,
+          priority: 1,
+          default_reasoning_summary: "auto",
+          support_verbosity: false,
+          default_verbosity: null,
+          apply_patch_tool_type: null,
+          model_messages: {
+            instructions_template: "You are a mock model for e2e.",
+          },
+          truncation_policy: { mode: "bytes", limit: 200000 },
+          experimental_supported_tools: [],
+        },
+      ],
+    })
+  );
+  return catalogPath;
+}
+
 function writeConfigToml(testEnv, port) {
   const configFile = path.join(testEnv.codexHome, "config.toml");
+  const catalogPath = writeMockModelCatalog(testEnv.codexHome);
   const existing = fs.existsSync(configFile)
     ? fs.readFileSync(configFile, "utf8").trim()
     : "";
@@ -348,6 +384,7 @@ function writeConfigToml(testEnv, port) {
 approval_policy = "never"
 sandbox_mode = "workspace-write"
 model_provider = "mock_provider"
+model_catalog_json = ${JSON.stringify(catalogPath)}
 
 ${existing}
 
@@ -544,6 +581,23 @@ function buildShellArgs(toolName, command, cwd = PROJECT_ROOT) {
   };
 }
 
+function bodyContainsRaw(body, needle) {
+  const stack = [body];
+  while (stack.length > 0) {
+    const value = stack.pop();
+    if (typeof value === "string") {
+      if (value.includes(needle)) {
+        return true;
+      }
+    } else if (Array.isArray(value)) {
+      stack.push(...value);
+    } else if (value && typeof value === "object") {
+      stack.push(...Object.values(value));
+    }
+  }
+  return false;
+}
+
 function extractOutputText(body, callId) {
   function extractText(value) {
     if (typeof value === "string") {
@@ -658,6 +712,7 @@ function startDirectSkillProvider({
   const requests = [];
   const errors = [];
   const shellCallIdPrefix = "direct-shell";
+  let capturedJobId = null;
 
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -688,9 +743,23 @@ function startDirectSkillProvider({
       }
 
       try {
-        const responseIndex = requests.filter(
-          (entry) => entry.method === "POST"
-        ).length;
+        // Native Codex may send background memory requests to this mock provider.
+        // They are not a step in the foreground skill scenario.
+        if (body?.client_metadata?.["x-openai-subagent"] === "memory_consolidation") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(formatSse([
+            eventCreated("resp-fixture-memory"),
+            eventAssistantMessage("msg-fixture-memory", "No fixture memory changes."),
+            eventCompleted("resp-fixture-memory"),
+          ]));
+          return;
+        }
+        // Advance from actual tool receipts, not HTTP request counts (retries and
+        // auxiliary native traffic must never consume a shell command).
+        const missingOutput = shellCommands.findIndex((_, index) =>
+          extractOutputText(body, `${shellCallIdPrefix}-${index + 1}`) === null
+        );
+        const responseIndex = missingOutput < 0 ? shellCommands.length + 1 : missingOutput + 1;
         const bodyText = JSON.stringify(body);
         let events;
 
@@ -705,13 +774,31 @@ function startDirectSkillProvider({
         }
 
         if (responseIndex <= shellCommands.length) {
+          if (responseIndex === 2) {
+            const launchOutput = extractOutputText(body, `${shellCallIdPrefix}-1`);
+            const launchJson = launchOutput?.match(/\{[\s\S]*\}/)?.[0];
+            if (launchJson) {
+              try {
+                const launchPayload = JSON.parse(launchJson);
+                if (typeof launchPayload?.jobId === "string" && launchPayload.jobId) {
+                  capturedJobId = launchPayload.jobId;
+                }
+              } catch {
+                // Non-JSON shell output is valid for ordinary one-shot fixtures.
+              }
+            }
+          }
+          const shellCommand = shellCommands[responseIndex - 1].replaceAll(
+            "<job-id>",
+            capturedJobId ?? "<job-id>"
+          );
           const shellTool = chooseShellTool(body);
           events = [
             eventCreated(`resp-direct-${responseIndex}`),
             eventFunctionCall(
               `${shellCallIdPrefix}-${responseIndex}`,
               shellTool,
-              buildShellArgs(shellTool, shellCommands[responseIndex - 1], cwd)
+              buildShellArgs(shellTool, shellCommand, cwd)
             ),
             eventCompleted(`resp-direct-${responseIndex}`),
           ];
@@ -763,6 +850,49 @@ function startDirectSkillProvider({
     },
   };
 }
+
+it("durable tracked review fixture isolates memory traffic and retries", async () => {
+  const provider = startDirectSkillProvider({
+    userRequest: "fixture-request",
+    shellCommands: ["echo launch", "echo status <job-id>"],
+  });
+  const port = await provider.listen();
+  const user = { role: "user", content: "fixture-request" };
+  const root = { input: [user], tools: [{ type: "function", name: "exec_command" }] };
+  const post = async (body) => {
+    const response = await fetch(`http://127.0.0.1:${port}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    return text;
+  };
+  try {
+    const first = await post(root);
+    assert.match(first, /echo launch/);
+    const auxiliary = await post({
+      client_metadata: { "x-openai-subagent": "memory_consolidation" },
+      input: [],
+    });
+    assert.match(auxiliary, /No fixture memory changes/);
+    assert.doesNotMatch(auxiliary, /direct-shell/);
+    assert.equal(await post(root), first, "a retry must repeat the same step");
+    const next = await post({
+      ...root,
+      input: [user, {
+        type: "function_call_output", call_id: "direct-shell-1",
+        output: JSON.stringify({ jobId: "review-fixture" }),
+      }],
+    });
+    assert.match(next, /echo status review-fixture/);
+    assert.doesNotMatch(next, /<job-id>/);
+    assert.deepEqual(provider.errors, []);
+  } finally {
+    await provider.close();
+  }
+});
 
 function setupGitWorkspace(workspaceDir) {
   function run(args) {
@@ -835,13 +965,33 @@ function startMockProvider({
       }
 
       try {
-        const responseIndex = requests.filter(
-          (entry) => entry.method === "POST"
-        ).length;
+        // Auxiliary POSTs such as /v1/analytics/codex/turn-costs share this base URL.
+        // Advance from tool receipts, same as startDirectSkillProvider.
+        if (body?.client_metadata?.["x-openai-subagent"] === "memory_consolidation") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(formatSse([
+            eventCreated("resp-fixture-memory"),
+            eventAssistantMessage("msg-fixture-memory", "No fixture memory changes."),
+            eventCompleted("resp-fixture-memory"),
+          ]));
+          return;
+        }
         const bodyText = JSON.stringify(body);
+        let phase = "parent-init";
+        if (extractOutputText(body, waitCallId) !== null) {
+          phase = "parent-final";
+        } else if (extractOutputText(body, spawnCallId) !== null) {
+          phase = "parent-followup";
+        } else if (extractOutputText(body, shellCallId) !== null) {
+          phase = "child-final";
+        } else if (bodyContainsRaw(body, taskCommand)) {
+          // JSON.stringify escapes the command quotes, so match the raw input text.
+          // The parent skill names <plugin-root>, not this absolute command.
+          phase = "child-shell";
+        }
         let events;
 
-        if (responseIndex === 1) {
+        if (phase === "parent-init") {
           phases.push("parent-init");
           const serializedUserRequest = JSON.stringify(userRequest).slice(1, -1);
           assert.ok(
@@ -911,7 +1061,7 @@ function startMockProvider({
             ),
             eventCompleted("resp-parent-1"),
           ];
-        } else if (responseIndex === 2) {
+        } else if (phase === "child-shell") {
           phases.push("child-shell");
           assert.ok(
             bodyText.includes(COMPANION_SCRIPT),
@@ -997,7 +1147,7 @@ function startMockProvider({
             ),
             eventCompleted("resp-child-1"),
           ];
-        } else if (responseIndex === 3) {
+        } else if (phase === "child-final") {
           phases.push("child-final");
           childRenderedOutput =
             notificationMessage ??
@@ -1008,7 +1158,7 @@ function startMockProvider({
             eventAssistantMessage("msg-child-2", childRenderedOutput.trimEnd()),
             eventCompleted("resp-child-2"),
           ];
-        } else if (responseIndex === 4) {
+        } else if (phase === "parent-followup") {
           const toolNames = getToolNames(body);
           const hasNotification = bodyText.includes("<subagent_notification>");
           if (toolNames.includes("wait_agent") || toolNames.includes("wait")) {
@@ -1058,7 +1208,7 @@ function startMockProvider({
           } else {
             throw new Error("parent follow-up should either expose a wait tool or include a subagent notification");
           }
-        } else if (responseIndex === 5) {
+        } else if (phase === "parent-final") {
           phases.push("parent-final");
           assert.ok(
             typeof childRenderedOutput === "string" && childRenderedOutput.trim(),
@@ -1086,7 +1236,7 @@ function startMockProvider({
             eventCompleted("resp-parent-3"),
           ];
         } else {
-          throw new Error(`Unexpected POST /v1/responses call #${responseIndex}`);
+          throw new Error(`Unexpected rescue phase ${phase}`);
         }
 
         res.writeHead(200, { "content-type": "text/event-stream" });
@@ -1262,6 +1412,8 @@ describe("Codex rescue-skill E2E", () => {
       const acceptedPhaseSequences = [
         ["parent-init", "child-shell", "child-final"],
         ["parent-init", "child-shell", "child-final", "parent-wait", "parent-final"],
+        // spawn_agent returns before the child model calls, so the parent wait overlaps the child.
+        ["parent-init", "parent-wait", "child-shell", "child-final", "parent-final"],
       ];
       assert.ok(
         acceptedPhaseSequences.some(
@@ -1703,6 +1855,8 @@ describe("Codex direct-skill E2E", () => {
 
       assert.equal(execResult.status, 0, execResult.stderr || execResult.stdout);
       const finalMessage = fs.readFileSync(testEnv.outputFile, "utf8");
+      assert.deepEqual(provider.errors.map((error) => error.message), [],
+        "native provider must not skip failed receipt processing");
       assert.match(finalMessage, /Claude Code Review/);
 
       const claudeInvocations = readClaudeInvocations(testEnv.claudeLogFile);
@@ -1826,7 +1980,7 @@ describe("Codex direct-skill E2E", () => {
         "Do not request a shell session id, poll a shell session later, or return before the command exits.\n" +
         "If the shell tool is exec_command, call it once in non-interactive mode and wait for exit in that same call.\n" +
         "Use sandbox_permissions: \"require_escalated\" with the justification Allow the Claude Code companion to contact the Claude API for this requested review. Do not first try the companion command in the default network-disabled sandbox.\n" +
-        "If the command succeeds and a parent thread id is available, send exactly this notification to the parent thread before finishing: " +
+        "If the command succeeds and a parent thread id is available, call send_input({ target: <parent-thread-id>, message: <steering-message> }) once before finishing: " +
         JSON.stringify(notificationMessage) + "\n" +
         "Use that same sentence as your own final assistant message.\n" +
         "If the command fails, return only the command stdout if any, otherwise a terse failure note.\n\n" +
@@ -2040,7 +2194,7 @@ describe("Codex direct-skill E2E", () => {
         "Do not request a shell session id, poll a shell session later, or return before the command exits.\n" +
         "If the shell tool is exec_command, call it once in non-interactive mode and wait for exit in that same call.\n" +
         "Use sandbox_permissions: \"require_escalated\" with the justification Allow the Claude Code companion to contact the Claude API for this requested review. Do not first try the companion command in the default network-disabled sandbox.\n" +
-        "If the command succeeds and a parent thread id is available, send exactly this notification to the parent thread before finishing: " +
+        "If the command succeeds and a parent thread id is available, call send_input({ target: <parent-thread-id>, message: <steering-message> }) once before finishing: " +
         JSON.stringify(notificationMessage) + "\n" +
         "Use that same sentence as your own final assistant message.\n" +
         "If the command fails, return only the command stdout if any, otherwise a terse failure note.\n\n" +
