@@ -719,11 +719,8 @@ describe("claude-companion integration", () => {
     }
   });
 
-  it("setup reports plugin-state repair guidance when the app-server is unavailable", () => {
+  it("setup reports a start failure when the Codex executable is missing", () => {
     const testEnv = createTestEnvironment();
-    const codexHome = path.join(testEnv.homeDir, ".codex");
-    fs.mkdirSync(codexHome, { recursive: true });
-    fs.writeFileSync(path.join(codexHome, "plugins"), "", "utf8");
 
     try {
       const report = runCompanionJson(
@@ -742,22 +739,50 @@ describe("claude-companion integration", () => {
       assert.equal(report.ready, false);
       assert.equal(report.reviewGateEnabled, null);
       assert.equal(report.pluginState.ready, false);
-      assert.match(report.pluginState.detail, /unable to access/i);
-      assert.match(
-        report.nextSteps.join("\n"),
-        /Restart Codex.*rerun `\$cc:setup`/
-      );
+      assert.match(report.pluginState.detail, /Failed to start/);
+      assert.match(report.pluginState.detail, /ENOENT/);
+      assert.match(report.nextSteps.join("\n"), /failed to start/i);
+      assert.doesNotMatch(report.nextSteps.join("\n"), /writable_roots/);
     } finally {
       cleanupTestEnvironment(testEnv);
     }
   });
 
-  it("setup remains ready when the app-server reports spawn EPERM but plugin state is writable", () => {
+  it(
+    "setup remains ready when the app-server spawn is denied but plugin state is writable",
+    { skip: process.platform === "win32" },
+    () => {
+      const testEnv = createTestEnvironment();
+      const denied = path.join(testEnv.rootDir, "denied-codex");
+      fs.writeFileSync(denied, "#!/bin/sh\nexit 0\n", "utf8");
+      fs.chmodSync(denied, 0o644);
+
+      try {
+        const report = runCompanionJson(
+          ["setup", "--cwd", testEnv.workspaceDir, "--json"],
+          {
+            env: {
+              ...testEnv.env,
+              CC_PLUGIN_CODEX_EXECUTABLE: denied,
+            },
+          }
+        );
+
+        assert.equal(report.pluginState.ready, true);
+        assert.match(report.pluginState.detail, /direct plugin state access verified/i);
+        assert.match(report.pluginState.detail, /EACCES/);
+      } finally {
+        cleanupTestEnvironment(testEnv);
+      }
+    }
+  );
+
+  it("setup remains ready when the app-server exits before responding but plugin state is writable", () => {
     const testEnv = createTestEnvironment();
-    const failingServer = path.join(testEnv.rootDir, "spawn-eperm-app-server.mjs");
+    const failingServer = path.join(testEnv.rootDir, "exit-before-response.mjs");
     fs.writeFileSync(
       failingServer,
-      'process.stderr.write("spawn EPERM\\n"); process.exitCode = 1;\\n',
+      'process.stderr.write("exit before response\\n"); process.exitCode = 1;\\n',
       "utf8"
     );
 
@@ -775,6 +800,55 @@ describe("claude-companion integration", () => {
 
       assert.equal(report.pluginState.ready, true);
       assert.match(report.pluginState.detail, /direct plugin state access verified/i);
+      assert.match(report.pluginState.detail, /exited before responding/);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("setup keeps writable-root guidance when the app-server returns a config error", () => {
+    const testEnv = createTestEnvironment();
+    const serverPath = path.join(testEnv.rootDir, "config-error-app-server.mjs");
+    fs.writeFileSync(
+      serverPath,
+      `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }) + "\\n");
+    return;
+  }
+  process.stdout.write(JSON.stringify({
+    jsonrpc: "2.0",
+    id: message.id,
+    error: { code: -32000, message: "config layer rejected the write" },
+  }) + "\\n");
+});
+`,
+      "utf8"
+    );
+
+    try {
+      const report = runCompanionJson(
+        ["setup", "--cwd", testEnv.workspaceDir, "--json"],
+        {
+          env: {
+            ...testEnv.env,
+            CC_PLUGIN_CODEX_EXECUTABLE: process.execPath,
+            CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON: JSON.stringify([serverPath]),
+          },
+        }
+      );
+
+      assert.equal(report.ready, false);
+      assert.equal(report.pluginState.ready, false);
+      assert.match(report.pluginState.detail, /unable to configure/i);
+      assert.match(report.pluginState.detail, /config layer rejected the write/);
+      assert.match(
+        report.nextSteps.join("\n"),
+        /sandbox_workspace_write\.writable_roots/
+      );
     } finally {
       cleanupTestEnvironment(testEnv);
     }

@@ -65,7 +65,10 @@ import {
   resolveReviewTarget
 } from "./lib/git.mjs";
 import { binaryAvailable, getProcessIdentity } from "./lib/process.mjs";
-import { callCodexAppServer } from "./lib/codex-app-server.mjs";
+import {
+  callCodexAppServer,
+  isCodexAppServerUnavailable,
+} from "./lib/codex-app-server.mjs";
 import {
   ensureCodexWritableRoots,
   ensureNativePluginHooksEnabled,
@@ -627,15 +630,6 @@ function buildSetupReport(
 // setup
 // ---------------------------------------------------------------------------
 
-function isCodexAppServerUnavailable(error) {
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    /Failed to start [^:]+:/i.test(message) ||
-    /app-server exited before responding/i.test(message) ||
-    /app-server timed out waiting/i.test(message)
-  );
-}
-
 async function handleSetup(argv) {
   const { options } = parseCommandInput(argv, {
     valueOptions: ["cwd"],
@@ -678,13 +672,24 @@ async function handleSetup(argv) {
     pluginStateNextStep =
       "Restart Codex so the plugin-data writable roots take effect, then rerun `$cc:setup`.";
   };
+  const recordConfigureFailure = (error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    pluginStateReady = false;
+    pluginStateDetail = `unable to configure plugin data roots: ${message}`;
+    pluginStateNextStep =
+      error?.code === "ENOENT"
+        ? "The Codex executable failed to start. Check that Codex is installed and runnable, then rerun `$cc:setup`."
+        : `Allow ${pluginDataRoots.join(", ")} under ` +
+          "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
+          "restart Codex, then rerun `$cc:setup`.";
+  };
   try {
     writableRootChanged = await ensureCodexWritableRoots(cwd, pluginDataRoots);
   } catch (error) {
     if (isCodexAppServerUnavailable(error)) {
       pluginRootProbeError = error;
     } else {
-      throw error;
+      recordConfigureFailure(error);
     }
   }
   if (writableRootChanged) {
