@@ -12,6 +12,33 @@ const CLIENT_INFO = {
   version: "1.0.0",
 };
 const DEFAULT_TIMEOUT_MS = 15000;
+const APP_SERVER_TIMEOUT_CODE = "ETIMEDOUT";
+const APP_SERVER_EXIT_CODE = "APP_SERVER_EXIT";
+const UNAVAILABLE_CODES = new Set([
+  "EPERM",
+  "EACCES",
+  APP_SERVER_TIMEOUT_CODE,
+  APP_SERVER_EXIT_CODE,
+]);
+
+function withCode(error, code) {
+  return Object.assign(error, { code });
+}
+
+function failedToStart(executable, error) {
+  const wrapped = new Error(
+    `Failed to start ${executable}: ${
+      error instanceof Error ? error.message : String(error)
+    }`
+  );
+  const code =
+    error && typeof error === "object" && "code" in error ? error.code : undefined;
+  return typeof code === "string" && code ? withCode(wrapped, code) : wrapped;
+}
+
+export function isCodexAppServerUnavailable(error) {
+  return Boolean(error && UNAVAILABLE_CODES.has(error.code));
+}
 
 function resolveAppServerCommand() {
   const executable = process.env.CC_PLUGIN_CODEX_EXECUTABLE || "codex";
@@ -49,10 +76,16 @@ export async function callCodexAppServer({ cwd, method, params }) {
   );
 
   return await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(executable, args, {
-      cwd,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    let child;
+    try {
+      // spawn EPERM can throw before the error event, which drops error.code.
+      child = spawn(executable, args, {
+        cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (error) {
+      throw failedToStart(executable, error);
+    }
 
     const lines = readline.createInterface({
       input: child.stdout,
@@ -65,8 +98,11 @@ export async function callCodexAppServer({ cwd, method, params }) {
       ? setTimeout(() => {
           finish(
             rejectPromise,
-            new Error(
-              `${executable} app-server timed out waiting for ${method} after ${timeoutMs}ms`
+            withCode(
+              new Error(
+                `${executable} app-server timed out waiting for ${method} after ${timeoutMs}ms`
+              ),
+              APP_SERVER_TIMEOUT_CODE
             )
           );
         }, timeoutMs)
@@ -108,10 +144,7 @@ export async function callCodexAppServer({ cwd, method, params }) {
     });
 
     child.on("error", (error) => {
-      finish(
-        rejectPromise,
-        new Error(`Failed to start ${executable}: ${error.message}`)
-      );
+      finish(rejectPromise, failedToStart(executable, error));
     });
 
     child.on("exit", (code, signal) => {
@@ -122,9 +155,12 @@ export async function callCodexAppServer({ cwd, method, params }) {
       const suffix = stderr.trim() ? `\n${stderr.trim()}` : "";
       finish(
         rejectPromise,
-        new Error(
-          `${executable} app-server exited before responding to ${method} ` +
-            `(code=${code}, signal=${signal})${suffix}`
+        withCode(
+          new Error(
+            `${executable} app-server exited before responding to ${method} ` +
+              `(code=${code}, signal=${signal})${suffix}`
+          ),
+          APP_SERVER_EXIT_CODE
         )
       );
     });
