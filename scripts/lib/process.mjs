@@ -156,13 +156,25 @@ export function getProcessIdentity(pid, options = {}) {
     const runCommandCheckedImpl =
       options.runCommandCheckedImpl ?? runCommandChecked;
     // Process start time is stable for the lifetime of a Windows PID.
-    const row = runCommandCheckedImpl("powershell.exe", [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToUniversalTime().Ticks`,
-    ]);
+    let row;
+    try {
+      row = runCommandCheckedImpl("powershell.exe", [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToUniversalTime().Ticks`,
+      ]);
+    } catch (error) {
+      // A non-zero PowerShell exit has no errno. Access denied is a denied
+      // probe, same as EPERM from ps, not a dead process. ENOENT (PowerShell
+      // missing) stays a failed probe.
+      if (error?.code === "EPERM" || error?.code === "EACCES") throw error;
+      if (/access is denied/i.test(error?.message ?? "")) {
+        throw Object.assign(new Error(error.message), { code: "EACCES" });
+      }
+      throw error;
+    }
     return row.stdout.trim();
   }
 

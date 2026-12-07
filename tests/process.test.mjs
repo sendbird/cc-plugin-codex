@@ -395,6 +395,32 @@ describe("getProcessIdentity", () => {
     ]);
   });
 
+  it("surfaces a Windows access-denied identity probe as EACCES", () => {
+    assert.throws(
+      () =>
+        getProcessIdentity(12345, {
+          platform: "win32",
+          runCommandCheckedImpl: () => {
+            throw new Error("powershell.exe: Access is denied");
+          },
+        }),
+      (error) => error?.code === "EACCES",
+    );
+  });
+
+  it("does not treat a missing Windows process as a denied probe", () => {
+    assert.throws(
+      () =>
+        getProcessIdentity(12345, {
+          platform: "win32",
+          runCommandCheckedImpl: () => {
+            throw new Error("powershell.exe: Cannot find a process with the process identifier 12345");
+          },
+        }),
+      (error) => error?.code !== "EACCES" && error?.code !== "EPERM",
+    );
+  });
+
   it("rejects an invalid Windows pid before invoking PowerShell", () => {
     assert.throws(
       () =>
