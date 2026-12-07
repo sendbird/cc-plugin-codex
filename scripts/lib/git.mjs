@@ -235,7 +235,7 @@ export function resolveReviewTarget(cwd, options = {}) {
 
   if (!supportedScopes.has(requestedScope)) {
     throw new Error(
-      `Unsupported review scope "${requestedScope}". Use one of: auto, working-tree, branch, or pass --base <ref>.`
+      `Unsupported review scope "${requestedScope}". Use one of: auto, working-tree, branch.`
     );
   }
 

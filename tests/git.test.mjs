@@ -243,7 +243,7 @@ describe("resolveReviewTarget", () => {
 
     assert.throws(
       () => resolveReviewTarget(repo, { base: "main", scope: "staged" }),
-      /Unsupported review scope "staged"/
+      /Unsupported review scope "staged"\. Use one of: auto, working-tree, branch\./
     );
   });
 
