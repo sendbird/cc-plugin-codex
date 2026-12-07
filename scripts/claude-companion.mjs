@@ -39,6 +39,7 @@ import {
 import {
   getClaudeAvailability,
   getClaudeAuthStatus,
+  branchReviewVersionWarning,
   runClaudeTurn,
   runClaudeReview,
   runClaudeAdversarialReview,
@@ -579,6 +580,12 @@ function buildSetupReport(
   const hooksStatus = checkHooksStatus();
   const config = pluginStateReady ? pluginConfig : null;
 
+  const warnings = [];
+  if (claudeStatus.available) {
+    const versionWarning = branchReviewVersionWarning(claudeStatus.detail);
+    if (versionWarning) warnings.push(versionWarning);
+  }
+
   const nextSteps = [];
   if (!claudeStatus.available) {
     nextSteps.push("Install Claude Code CLI.");
@@ -622,6 +629,7 @@ function buildSetupReport(
     },
     reviewGateEnabled: config ? Boolean(config.stopReviewGate) : null,
     actionsTaken,
+    warnings,
     nextSteps
   };
 }

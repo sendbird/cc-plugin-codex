@@ -1321,6 +1321,46 @@ rl.on("line", (line) => {
     }
   });
 
+  it("warns on setup when Claude Code is older than 2.1.281 without failing", () => {
+    // Fresh environments stay on the same first-run setup state. Reusing one
+    // workspace makes the second run ready after the writable-root restart.
+    const currentEnv = createTestEnvironment();
+    const oldEnv = createTestEnvironment();
+    const renderedEnv = createTestEnvironment();
+
+    try {
+      const current = runCompanionJson(
+        ["setup", "--cwd", currentEnv.workspaceDir, "--json"],
+        { env: { ...currentEnv.env, CLAUDE_VERSION_OUTPUT: "2.1.337 (Claude Code)" } }
+      );
+      const old = runCompanionJson(
+        ["setup", "--cwd", oldEnv.workspaceDir, "--json"],
+        { env: { ...oldEnv.env, CLAUDE_VERSION_OUTPUT: "2.1.280 (Claude Code)" } }
+      );
+      const rendered = runCompanion(
+        ["setup", "--cwd", renderedEnv.workspaceDir],
+        { env: { ...renderedEnv.env, CLAUDE_VERSION_OUTPUT: "2.1.280 (Claude Code)" } }
+      );
+
+      assert.deepEqual(current.warnings, []);
+      assert.equal(old.ready, current.ready);
+      assert.equal(old.claude.available, true);
+      assert.equal(old.nextSteps.some((step) => /Install Claude Code/i.test(step)), false);
+      assert.match(
+        old.warnings.join("\n"),
+        /Claude Code 2\.1\.280 is older than 2\.1\.281\. Branch reviews need Claude Code 2\.1\.281 or later\./
+      );
+      assert.match(rendered.stdout, /Warnings:/);
+      assert.match(rendered.stdout, /Branch reviews need Claude Code 2\.1\.281 or later/);
+      assert.match(rendered.stdout, /Status: (ready|needs attention)/);
+      assert.equal(rendered.status, 0);
+    } finally {
+      cleanupTestEnvironment(currentEnv);
+      cleanupTestEnvironment(oldEnv);
+      cleanupTestEnvironment(renderedEnv);
+    }
+  });
+
   it("uses --resume to continue the latest session and keeps --fresh from injecting a resume id", async () => {
     const testEnv = createTestEnvironment();
     const sessionEnv = {

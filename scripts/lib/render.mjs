@@ -244,6 +244,11 @@ export function renderSetupReport(report) {
     }`,
     "",
   ];
+  if (Array.isArray(report.warnings) && report.warnings.length > 0) {
+    lines.push("Warnings:");
+    for (const warning of report.warnings) lines.push(`- ${warning}`);
+    lines.push("");
+  }
   if (report.actionsTaken.length > 0) {
     lines.push("Actions taken:");
     for (const action of report.actionsTaken) lines.push(`- ${action}`);

@@ -138,18 +138,43 @@ function appendTextTail(existing, chunk, maxBytes) {
 // Availability & Auth
 // ---------------------------------------------------------------------------
 
-export function getClaudeAvailability(cwd) {
-  try {
-    const result = spawnSync(CLAUDE_BIN, ["--version"], {
-      cwd,
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    if (result.status !== 0) throw new Error("non-zero exit");
-    return { available: true, detail: (result.stdout ?? "").trim() };
-  } catch {
-    return { available: false, detail: "claude CLI not found in PATH" };
+/**
+ * Classify a `claude --version` spawnSync result.
+ * ENOENT stays "not found". A timeout or any other failure keeps its own detail.
+ * @visibleForTesting
+ */
+export function claudeAvailabilityFromProbe(result) {
+  const error = result?.error;
+  if (error) {
+    if (error.code === "ENOENT") {
+      return { available: false, detail: "claude CLI not found in PATH" };
+    }
+    const code = error.code ? String(error.code) : "error";
+    return { available: false, detail: `claude --version failed: ${code}` };
   }
+
+  if (!result || result.status !== 0) {
+    const status = result?.status ?? "unknown";
+    const signal = result?.signal ? ` signal ${result.signal}` : "";
+    const stderr = String(result?.stderr ?? "").trim().replace(/\s+/g, " ").slice(0, 200);
+    return {
+      available: false,
+      detail: stderr
+        ? `claude --version exited ${status}${signal}: ${stderr}`
+        : `claude --version exited ${status}${signal}`,
+    };
+  }
+
+  return { available: true, detail: String(result.stdout ?? "").trim() };
+}
+
+export function getClaudeAvailability(cwd) {
+  const result = spawnSync(CLAUDE_BIN, ["--version"], {
+    cwd,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  return claudeAvailabilityFromProbe(result);
 }
 
 // The latest Claude Code release that fixed `--setting-sources` letting
@@ -160,23 +185,45 @@ export function getClaudeAvailability(cwd) {
 // Code changelog.
 const SETTING_SOURCES_MIN_VERSION = [2, 1, 281];
 
+function readClaudeRelease(versionOutput) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?=\s|$)/.exec(String(versionOutput ?? "").trim());
+  if (!match) return null;
+  return { text: match[0], parts: match.slice(1, 4).map(Number) };
+}
+
+function isBelowSettingSourcesMin(parts) {
+  const [major, minor, patch] = parts;
+  const [minMajor, minMinor, minPatch] = SETTING_SOURCES_MIN_VERSION;
+  return (major - minMajor || minor - minMinor || patch - minPatch) < 0;
+}
+
+/**
+ * Warning text when a readable release is older than SETTING_SOURCES_MIN_VERSION.
+ * Unreadable output returns null; branch reviews still refuse that at the gate.
+ * @visibleForTesting
+ */
+export function branchReviewVersionWarning(versionOutput) {
+  const release = readClaudeRelease(versionOutput);
+  if (!release || !isBelowSettingSourcesMin(release.parts)) return null;
+  const min = SETTING_SOURCES_MIN_VERSION.join(".");
+  return `Claude Code ${release.text} is older than ${min}. Branch reviews need Claude Code ${min} or later.`;
+}
+
 /**
  * Throw unless `claude --version` output starts with a release version, plain
  * `major.minor.patch`, at or above SETTING_SOURCES_MIN_VERSION.
  */
 /** @visibleForTesting */
 export function assertSettingSourcesSupported(versionOutput) {
-  const match = /^(\d+)\.(\d+)\.(\d+)(?=\s|$)/.exec(String(versionOutput ?? "").trim());
-  if (!match) {
+  const release = readClaudeRelease(versionOutput);
+  if (!release) {
     throw new Error(
       `Cannot read a Claude Code release version from \`claude --version\` output ${JSON.stringify(versionOutput)}.`
     );
   }
-  const [major, minor, patch] = match.slice(1, 4).map(Number);
-  const [minMajor, minMinor, minPatch] = SETTING_SOURCES_MIN_VERSION;
-  if ((major - minMajor || minor - minMinor || patch - minPatch) < 0) {
+  if (isBelowSettingSourcesMin(release.parts)) {
     throw new Error(
-      `Claude Code ${match[0]} can load settings from the code under review even with --setting-sources. ` +
+      `Claude Code ${release.text} can load settings from the code under review even with --setting-sources. ` +
         `Update Claude Code to ${SETTING_SOURCES_MIN_VERSION.join(".")} or later to review a branch.`
     );
   }
