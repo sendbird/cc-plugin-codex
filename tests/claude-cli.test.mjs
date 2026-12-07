@@ -11,10 +11,12 @@ import {
   validateTurnCompletion,
   resolveModel,
   resolveEffort,
+  resolveConfiguredEffort,
   resolveDefaultModel,
   resolveClaudeBin,
   buildArgs,
   assertSettingSourcesSupported,
+  cancelClaudeProcess,
   EFFORT_ALIASES,
   VALID_EFFORTS,
   DEFAULT_MODEL,
@@ -422,6 +424,30 @@ describe("validateTurnCompletion", () => {
   });
 });
 
+describe("cancelClaudeProcess", () => {
+  it("uses Windows process-tree termination after identity validation", async () => {
+    let termination = null;
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "win32",
+      validateProcessIdentityImpl: () => true,
+      terminateProcessTreeImpl: (pid, options) => {
+        termination = { pid, options };
+        return {
+          attempted: true,
+          delivered: true,
+          method: "taskkill",
+        };
+      },
+    });
+
+    assert.deepEqual(result, { cancelled: true });
+    assert.deepEqual(termination, {
+      pid: 12345,
+      options: { platform: "win32" },
+    });
+  });
+});
+
 // ===========================================================================
 // resolveModel
 // ===========================================================================
@@ -524,9 +550,23 @@ describe("resolveDefaultModel", () => {
 });
 
 describe("effort defaults", () => {
+  let savedEffort;
+  beforeEach(() => {
+    savedEffort = process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+    delete process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+  });
+  afterEach(() => {
+    if (savedEffort === undefined) {
+      delete process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+    } else {
+      process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = savedEffort;
+    }
+  });
+
   it("does not export a per-model effort table", () => {
     assert.equal("DEFAULT_EFFORT_BY_MODEL" in claudeCli, false);
     assert.equal("resolveDefaultEffort" in claudeCli, false);
+    assert.equal(typeof resolveConfiguredEffort, "function");
   });
 
   it("omits --effort for every friendly alias unless the caller asks", () => {
@@ -710,7 +750,66 @@ describe("resolveClaudeBin", () => {
 // buildArgs
 // ===========================================================================
 
+describe("configured effort", () => {
+  let savedEffort;
+  beforeEach(() => {
+    savedEffort = process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+    delete process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+  });
+  afterEach(() => {
+    if (savedEffort === undefined) {
+      delete process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+    } else {
+      process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = savedEffort;
+    }
+  });
+
+  it("uses CC_PLUGIN_CODEX_DEFAULT_EFFORT when --effort is omitted", () => {
+    process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "  HIGH  ";
+    assert.equal(resolveConfiguredEffort(), "high");
+    assert.equal(resolveConfiguredEffort(undefined), "high");
+    assert.equal(resolveConfiguredEffort("   "), "high");
+  });
+
+  it("prefers an explicit effort over the configured default", () => {
+    process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "high";
+    assert.equal(resolveConfiguredEffort("low"), "low");
+    assert.equal(resolveConfiguredEffort("none"), "low");
+  });
+
+  it("returns undefined when the configured effort is unset or blank", () => {
+    assert.equal(resolveConfiguredEffort(), undefined);
+    for (const value of ["", "   "]) {
+      process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = value;
+      assert.equal(resolveConfiguredEffort(), undefined);
+    }
+  });
+
+  it("rejects an invalid configured effort", () => {
+    process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "ultra";
+    assert.throws(
+      () => resolveConfiguredEffort(),
+      /Unsupported effort "ultra"/
+    );
+  });
+});
+
 describe("buildArgs", () => {
+  let savedModel;
+  let savedEffort;
+  beforeEach(() => {
+    savedModel = process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL;
+    savedEffort = process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+    delete process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL;
+    delete process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+  });
+  afterEach(() => {
+    if (savedModel === undefined) delete process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL;
+    else process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = savedModel;
+    if (savedEffort === undefined) delete process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
+    else process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = savedEffort;
+  });
+
   it("always starts with -p", () => {
     const args = buildArgs("prompt");
     assert.equal(args[0], "-p");
@@ -760,6 +859,41 @@ describe("buildArgs", () => {
     const idx = args.indexOf("--model");
     assert.ok(idx >= 0);
     assert.equal(args[idx + 1], "fable");
+  });
+
+  it("adds env model and effort only when those variables are set", () => {
+    const unset = buildArgs("p");
+    assert.equal(unset.includes("--model"), false);
+    assert.equal(unset.includes("--effort"), false);
+
+    process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "  Sonnet  ";
+    const modelOnly = buildArgs("p");
+    assert.equal(modelOnly[modelOnly.indexOf("--model") + 1], "sonnet");
+    assert.equal(modelOnly.includes("--effort"), false);
+
+    delete process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL;
+    process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = " HIGH ";
+    const effortOnly = buildArgs("p");
+    assert.equal(effortOnly.includes("--model"), false);
+    assert.equal(effortOnly[effortOnly.indexOf("--effort") + 1], "high");
+
+    process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "haiku";
+    const configured = buildArgs("p");
+    assert.equal(configured[configured.indexOf("--model") + 1], "haiku");
+    assert.equal(configured[configured.indexOf("--effort") + 1], "high");
+  });
+
+  it("lets an explicit model and effort win over the env defaults", () => {
+    process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "sonnet";
+    process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "high";
+    const args = buildArgs("p", { model: "haiku", effort: "low" });
+    assert.equal(args[args.indexOf("--model") + 1], "haiku");
+    assert.equal(args[args.indexOf("--effort") + 1], "low");
+  });
+
+  it("rejects an invalid env effort instead of dropping it", () => {
+    process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "ultra";
+    assert.throws(() => buildArgs("p"), /Unsupported effort "ultra"/);
   });
 
   it("includes --effort with resolved effort", () => {

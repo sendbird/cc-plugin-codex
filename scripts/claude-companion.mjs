@@ -12,7 +12,7 @@
  * - Uses claude-cli.mjs instead of app-server/broker
  * - Friendly model aliases canonicalize to lowercase; other names pass through
  * - Default model when --model is unset: CC_PLUGIN_CODEX_DEFAULT_MODEL, then opus
- * - No effort default: --effort is forwarded only when the user passes it
+ * - Default effort when --effort is unset: CC_PLUGIN_CODEX_DEFAULT_EFFORT, else none
  * - Claude CLI effort values: low, medium, high, xhigh, max
  * - Legacy effort aliases: none|minimal -> low
  * - Review gate matches upstream setup semantics: Stop hook runs when enabled
@@ -44,7 +44,7 @@ import {
   runClaudeAdversarialReview,
   cancelClaudeProcess,
   resolveModel,
-  resolveEffort,
+  resolveConfiguredEffort,
   resolveDefaultModel,
   SANDBOX_READ_ONLY_TOOLS,
   createSandboxSettings,
@@ -65,7 +65,10 @@ import {
   resolveReviewTarget
 } from "./lib/git.mjs";
 import { binaryAvailable, getProcessIdentity } from "./lib/process.mjs";
-import { callCodexAppServer } from "./lib/codex-app-server.mjs";
+import {
+  callCodexAppServer,
+  isCodexAppServerUnavailable,
+} from "./lib/codex-app-server.mjs";
 import {
   ensureCodexWritableRoots,
   ensureNativePluginHooksEnabled,
@@ -660,6 +663,7 @@ async function handleSetup(argv) {
   let pluginStateDetail = `plugin data roots verified: ${pluginDataRoots.join(", ")}`;
   let pluginStateNextStep = null;
   let pluginConfig = null;
+  let pluginRootProbeError = null;
   const recordPluginStateFailure = (error) => {
     pluginStateReady = false;
     pluginStateDetail = `unable to access plugin state: ${
@@ -668,17 +672,25 @@ async function handleSetup(argv) {
     pluginStateNextStep =
       "Restart Codex so the plugin-data writable roots take effect, then rerun `$cc:setup`.";
   };
+  const recordConfigureFailure = (error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    pluginStateReady = false;
+    pluginStateDetail = `unable to configure plugin data roots: ${message}`;
+    pluginStateNextStep =
+      error?.code === "ENOENT"
+        ? "The Codex executable failed to start. Check that Codex is installed and runnable, then rerun `$cc:setup`."
+        : `Allow ${pluginDataRoots.join(", ")} under ` +
+          "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
+          "restart Codex, then rerun `$cc:setup`.";
+  };
   try {
     writableRootChanged = await ensureCodexWritableRoots(cwd, pluginDataRoots);
   } catch (error) {
-    pluginStateReady = false;
-    pluginStateDetail = `unable to configure plugin data roots: ${
-      error instanceof Error ? error.message : String(error)
-    }`;
-    pluginStateNextStep =
-      `Allow ${pluginDataRoots.join(", ")} under ` +
-      "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
-      "restart Codex, then rerun `$cc:setup`.";
+    if (isCodexAppServerUnavailable(error)) {
+      pluginRootProbeError = error;
+    } else {
+      recordConfigureFailure(error);
+    }
   }
   if (writableRootChanged) {
     pluginStateReady = false;
@@ -696,6 +708,13 @@ async function handleSetup(argv) {
     try {
       ensureStateDir(workspaceRoot);
       pluginConfig = getConfig(workspaceRoot);
+      if (pluginRootProbeError) {
+        pluginStateDetail =
+          "plugin data roots app-server check unavailable; direct plugin state access verified: " +
+          (pluginRootProbeError instanceof Error
+            ? pluginRootProbeError.message
+            : String(pluginRootProbeError));
+      }
     } catch (error) {
       recordPluginStateFailure(error);
     }
@@ -1547,6 +1566,7 @@ async function handleReviewCommand(argv, config) {
 
   const requestedModel = resolveModel(options.model);
   const resolvedModel = resolveDefaultModel(requestedModel);
+  const resolvedEffort = resolveConfiguredEffort(options.effort);
 
   await withReleasedReservation(workspaceRoot, explicitJobId, async () => {
     // Validate inside the reservation guard so failures do not leak markers.
@@ -1572,7 +1592,7 @@ async function handleReviewCommand(argv, config) {
         base: options.base,
         scope: options.scope,
         model: resolvedModel,
-        effort: options.effort,
+        effort: resolvedEffort,
         focusText,
         reviewName: config.reviewName,
         markViewedOnSuccess
@@ -1594,7 +1614,7 @@ async function handleReviewCommand(argv, config) {
           base: options.base,
           scope: options.scope,
           model: resolvedModel,
-          effort: options.effort,
+          effort: resolvedEffort,
           focusText,
           reviewName: config.reviewName,
           onProgress: progress,
@@ -1648,7 +1668,7 @@ async function handleTask(argv) {
 
   const requestedModel = resolveModel(options.model);
   const model = resolveDefaultModel(requestedModel);
-  const effort = options.effort ? resolveEffort(options.effort) : null;
+  const effort = resolveConfiguredEffort(options.effort);
   const prompt = readTaskPrompt(cwd, options, positionals);
   const markViewedOnSuccess = resolveMarkViewedOnSuccess(
     options["view-state"],

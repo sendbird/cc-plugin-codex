@@ -27,7 +27,10 @@ const NODE_BIN = process.execPath;
 
 describe("runCommand", () => {
   it("runs a simple command and captures stdout", () => {
-    const result = runCommand("echo", ["hello"]);
+    const result = runCommand(NODE_BIN, [
+      "-e",
+      "process.stdout.write('hello')",
+    ]);
     assert.equal(result.status, 0);
     assert.equal(result.stdout.trim(), "hello");
     assert.equal(result.signal, null);
@@ -51,13 +54,18 @@ describe("runCommand", () => {
   });
 
   it("preserves command and args in result", () => {
-    const result = runCommand("echo", ["a", "b"]);
-    assert.equal(result.command, "echo");
-    assert.deepEqual(result.args, ["a", "b"]);
+    const args = ["-e", "", "a", "b"];
+    const result = runCommand(NODE_BIN, args);
+    assert.equal(result.command, NODE_BIN);
+    assert.deepEqual(result.args, args);
   });
 
   it("accepts input via options.input", () => {
-    const result = runCommand("cat", [], { input: "stdin data" });
+    const result = runCommand(
+      NODE_BIN,
+      ["-e", "process.stdin.pipe(process.stdout)"],
+      { input: "stdin data" },
+    );
     assert.equal(result.stdout, "stdin data");
   });
 
@@ -107,7 +115,10 @@ describe("runCommand", () => {
 
 describe("runCommandChecked", () => {
   it("returns result for successful command", () => {
-    const result = runCommandChecked("echo", ["ok"]);
+    const result = runCommandChecked(NODE_BIN, [
+      "-e",
+      "process.stdout.write('ok')",
+    ]);
     assert.equal(result.status, 0);
     assert.equal(result.stdout.trim(), "ok");
   });
@@ -363,6 +374,81 @@ describe("isProcessAlive", () => {
 // ---------------------------------------------------------------------------
 
 describe("getProcessIdentity", () => {
+  it("uses the process start time as the Windows identity", () => {
+    let invocation = null;
+    const identity = getProcessIdentity(12345, {
+      platform: "win32",
+      runCommandImpl: (command, args) => {
+        invocation = { command, args };
+        return { status: 0, stdout: "638935200000000000\r\n", error: null };
+      },
+    });
+
+    assert.equal(identity, "638935200000000000");
+    assert.equal(invocation?.command, "powershell.exe");
+    assert.deepEqual(invocation?.args.slice(0, 4), [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+    ]);
+    const command = invocation?.args[4];
+    assert.match(command, /GetProcessById\(12345\)/);
+    assert.match(command, /NativeErrorCode -eq 5/);
+    assert.match(command, /exit 5/);
+    assert.match(command, /ArgumentException/);
+    assert.match(command, /exit 2/);
+  });
+
+  it("maps the Windows access-denied exit status to EACCES", () => {
+    assert.throws(
+      () =>
+        getProcessIdentity(12345, {
+          platform: "win32",
+          runCommandImpl: () => ({
+            command: "powershell.exe",
+            args: ["-Command", "identity"],
+            status: 5,
+            stdout: "",
+            stderr: "액세스가 거부되었습니다",
+            error: null,
+          }),
+        }),
+      (error) => error?.code === "EACCES",
+    );
+  });
+
+  it("keeps a missing Windows process a failed probe", () => {
+    assert.throws(
+      () =>
+        getProcessIdentity(12345, {
+          platform: "win32",
+          runCommandImpl: () => ({
+            command: "powershell.exe",
+            args: ["-Command", "identity"],
+            status: 2,
+            stdout: "",
+            stderr: "",
+            error: null,
+          }),
+        }),
+      (error) => error?.code !== "EACCES" && error?.code !== "EPERM",
+    );
+  });
+
+  it("rejects an invalid Windows pid before invoking PowerShell", () => {
+    assert.throws(
+      () =>
+        getProcessIdentity("12345; Write-Output unsafe", {
+          platform: "win32",
+          runCommandImpl: () => {
+            throw new Error("PowerShell should not run");
+          },
+        }),
+      TypeError,
+    );
+  });
+
   it("returns a non-empty string for the current process", () => {
     const identity = getProcessIdentity(process.pid);
     assert.ok(typeof identity === "string");
