@@ -16,7 +16,7 @@ If the overall request is "you review it too, also ask Claude to review in the b
 Resolve `<plugin-root>` as two directories above this `SKILL.md` file. Always run the companion from that active plugin root:
 `node "<plugin-root>/scripts/claude-companion.mjs" review ...`
 
-Supported arguments: `--wait`, `--background`, `--base <ref>`, `--scope auto|working-tree|branch`, `--model <model>`, `--effort <low|medium|high|xhigh|max>` (defaults: model=CC_PLUGIN_CODEX_DEFAULT_MODEL (otherwise opus) and effort=CC_PLUGIN_CODEX_DEFAULT_EFFORT (otherwise none); `fable`, `opus`, `sonnet`, and `haiku` each keep Claude Code's own effort default, and Claude Code owns which effort levels each model supports)
+Supported arguments: `--wait`, `--background`, `--base <ref>`, `--scope auto|working-tree|branch`, `--model <model>`, `--effort <low|medium|high|xhigh|max>` (defaults: model=CC_PLUGIN_CODEX_DEFAULT_MODEL (otherwise opus) and effort=CC_PLUGIN_CODEX_DEFAULT_EFFORT (otherwise omitted); `fable`, `opus`, `sonnet`, and `haiku` each keep Claude Code's own effort default, and Claude Code owns which effort levels each model supports)
 
 When the user omits `--model`, omit it from the companion command so the configured default can apply.
 When the user omits `--effort`, omit it from the companion command so `CC_PLUGIN_CODEX_DEFAULT_EFFORT` can apply. Do not invent an effort when that variable is unset.
