@@ -52,7 +52,7 @@ codex plugin add cc@sendbird
 
 Then install `cc` from the Sendbird marketplace inside Codex, and run `$cc:setup` once.
 
-`cc-plugin-codex` uses Codex native plugin hooks. The active plugin copy lives under Codex's plugin cache, and hook commands resolve through `$PLUGIN_ROOT`; there is no separate local checkout install.
+`cc-plugin-codex` uses Codex native plugin hooks. The active plugin copy lives under Codex's plugin cache. On macOS and Linux the hook `command` resolves `$PLUGIN_ROOT`. On Windows, Codex does not expand that token, so each hook's `commandWindows` loads the same script from `process.env.PLUGIN_ROOT`. There is no separate local checkout install.
 
 The optional `npx` helper runs the same marketplace/cache install path and enables the required Codex feature gates:
 
