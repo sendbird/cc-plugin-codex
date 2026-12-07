@@ -16,7 +16,9 @@ import {
   resolveClaudeBin,
   buildArgs,
   assertSettingSourcesSupported,
+  branchReviewVersionWarning,
   cancelClaudeProcess,
+  claudeAvailabilityFromProbe,
   EFFORT_ALIASES,
   VALID_EFFORTS,
   DEFAULT_MODEL,
@@ -1006,6 +1008,60 @@ describe("assertSettingSourcesSupported", () => {
     ]) {
       assert.throws(() => assertSettingSourcesSupported(output), /Cannot read a Claude Code release version/, String(output));
     }
+  });
+});
+
+describe("claudeAvailabilityFromProbe", () => {
+  it("keeps a missing binary as not found", () => {
+    const error = Object.assign(new Error("spawnSync claude ENOENT"), { code: "ENOENT" });
+    const result = claudeAvailabilityFromProbe({ error, status: null });
+    assert.equal(result.available, false);
+    assert.equal(result.detail, "claude CLI not found in PATH");
+  });
+
+  it("reports a timeout without calling the CLI missing", () => {
+    const error = Object.assign(new Error("spawnSync claude ETIMEDOUT"), { code: "ETIMEDOUT" });
+    const result = claudeAvailabilityFromProbe({ error, status: null, signal: "SIGTERM" });
+    assert.equal(result.available, false);
+    assert.equal(result.detail, "claude --version failed: ETIMEDOUT");
+    assert.doesNotMatch(result.detail, /not found in PATH/);
+  });
+
+  it("reports a non-zero exit with its status and stderr", () => {
+    const result = claudeAvailabilityFromProbe({
+      status: 1,
+      stderr: "boom\n",
+      stdout: "",
+    });
+    assert.equal(result.available, false);
+    assert.equal(result.detail, "claude --version exited 1: boom");
+    assert.doesNotMatch(result.detail, /not found in PATH/);
+  });
+
+  it("returns the version stdout when the probe succeeds", () => {
+    const result = claudeAvailabilityFromProbe({
+      status: 0,
+      stdout: "2.1.337 (Claude Code)\n",
+    });
+    assert.deepEqual(result, {
+      available: true,
+      detail: "2.1.337 (Claude Code)",
+    });
+  });
+});
+
+describe("branchReviewVersionWarning", () => {
+  it("warns for a release older than 2.1.281", () => {
+    assert.match(
+      branchReviewVersionWarning("2.1.280 (Claude Code)"),
+      /Claude Code 2\.1\.280 is older than 2\.1\.281\. Branch reviews need Claude Code 2\.1\.281 or later\./
+    );
+  });
+
+  it("stays quiet for 2.1.281, newer releases, and unreadable output", () => {
+    assert.equal(branchReviewVersionWarning("2.1.281 (Claude Code)"), null);
+    assert.equal(branchReviewVersionWarning("2.1.337 (Claude Code)"), null);
+    assert.equal(branchReviewVersionWarning("claude wrapper 2.1.280"), null);
   });
 });
 

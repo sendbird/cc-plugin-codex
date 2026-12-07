@@ -437,6 +437,9 @@ test("setup skill repairs native plugin hook feature gates before the final setu
   assert.match(setup, /native hook trust hashes/i);
   assert.match(setup, /plugin-data destination .* writable-root list/i);
   assert.match(setup, /restart Codex and rerun the same setup command/i);
+  assert.match(setup, /older than 2\.1\.281/);
+  assert.match(setup, /Leave the setup result as ready/);
+  assert.match(setup, /Do not ask to reinstall Claude Code for that warning/);
   assert.doesNotMatch(setup, /install-hooks\.mjs/i);
 });
 

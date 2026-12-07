@@ -202,6 +202,16 @@ describe("renderSetupReport", () => {
     assert.ok(output.includes("- Installed hooks"));
   });
 
+  it("includes warnings without changing the ready status", () => {
+    const output = renderSetupReport({
+      ...baseReport,
+      warnings: ["Claude Code 2.1.280 is older than 2.1.281. Branch reviews need Claude Code 2.1.281 or later."],
+    });
+    assert.ok(output.includes("Status: ready"));
+    assert.ok(output.includes("Warnings:"));
+    assert.ok(output.includes("- Claude Code 2.1.280 is older than 2.1.281."));
+  });
+
   it("includes next steps", () => {
     const report = { ...baseReport, nextSteps: ["Run claude auth"] };
     const output = renderSetupReport(report);
