@@ -17,6 +17,7 @@ import {
   buildArgs,
   assertSettingSourcesSupported,
   branchReviewVersionWarning,
+  settingSourcesGateSkipNote,
   cancelClaudeProcess,
   claudeAvailabilityFromProbe,
   EFFORT_ALIASES,
@@ -1054,7 +1055,7 @@ describe("branchReviewVersionWarning", () => {
   it("warns for a release older than 2.1.281", () => {
     assert.match(
       branchReviewVersionWarning("2.1.280 (Claude Code)"),
-      /Claude Code 2\.1\.280 is older than 2\.1\.281\. Branch reviews need Claude Code 2\.1\.281 or later\./
+      /Claude Code 2\.1\.280 is older than 2\.1\.281\. Branch reviews, the turn-end review gate, and a review or rescue whose checkout changes project config need Claude Code 2\.1\.281 or later\./
     );
   });
 
@@ -1062,6 +1063,15 @@ describe("branchReviewVersionWarning", () => {
     assert.equal(branchReviewVersionWarning("2.1.281 (Claude Code)"), null);
     assert.equal(branchReviewVersionWarning("2.1.337 (Claude Code)"), null);
     assert.equal(branchReviewVersionWarning("claude wrapper 2.1.280"), null);
+  });
+});
+
+describe("settingSourcesGateSkipNote", () => {
+  it("skips an old or unreadable release and stays quiet at 2.1.281", () => {
+    assert.match(settingSourcesGateSkipNote("2.1.280 (Claude Code)"), /this turn was not blocked/);
+    assert.match(settingSourcesGateSkipNote("not a version"), /Cannot read a Claude Code release version/);
+    assert.equal(settingSourcesGateSkipNote("2.1.281 (Claude Code)"), null);
+    assert.equal(settingSourcesGateSkipNote("2.1.339 (Claude Code)"), null);
   });
 });
 

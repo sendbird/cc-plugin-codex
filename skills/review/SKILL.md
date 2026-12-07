@@ -33,6 +33,7 @@ Rules:
 - Do not accept staged-only or unstaged-only review modes.
 - `--base <ref>` reviews the branch against that ref. Do not combine it with `--scope working-tree`; the companion rejects that pair because a working-tree review always compares against `HEAD`.
 - Do not add extra review instructions or focus text. Route those requests to `$cc:adversarial-review`.
+- A branch review always passes `--setting-sources user` and does not load the checkout's project settings. A working-tree review does that only when `.claude/**`, the repo-root `.mcp.json`, or `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md` at any depth differs from the merge-base with the default branch. The companion then prints one line naming those paths. Relay that note to the user unchanged. Claude Code older than 2.1.281 is refused for that isolated review.
 
 Execution mode rules:
 - If the raw arguments include `--wait`, do not ask. Run the review in the foreground.

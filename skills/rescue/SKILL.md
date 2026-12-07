@@ -47,6 +47,7 @@ Main-thread routing rules:
 - This size-and-scope heuristic belongs to the main Codex thread. The child subagent does not get to override it.
 - If `--resume` or `--resume-last` is present without `--wait`, and the new instruction is substantial, open-ended, or likely to take more than a quick follow-up, the main thread should usually prefer background execution for the subagent. Keep that as a parent-side choice only. Do not inject `--background` into the child request or the companion command.
 - Default to `--write` unless the user explicitly wants read-only behavior or only review, diagnosis, or research without edits.
+- Rescue, including `--write`, passes `--setting-sources user` only when `.claude/**`, the repo-root `.mcp.json`, or `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md` at any depth differs from the merge-base with the default branch. The companion then prints one line naming those paths. Relay that note to the user unchanged. Claude Code older than 2.1.281 is refused in that case, and the changed settings are not loaded.
 - If `--resume` or `--resume-last` is present, continue the latest tracked Claude Code task. If `--fresh` is present, start a new task.
 - If none of `--resume`, `--resume-last`, or `--fresh` is present, first run:
   `node "<plugin-root>/scripts/claude-companion.mjs" task-resume-candidate --json`

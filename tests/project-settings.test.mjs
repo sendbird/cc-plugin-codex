@@ -1,0 +1,168 @@
+/**
+ * Copyright 2026 Sendbird, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { resolveProjectSettingsIsolation } from "../scripts/lib/project-settings.mjs";
+
+const envSnapshot = {};
+let gitConfigGlobal;
+
+function git(cwd, args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: process.env });
+  assert.equal(result.status, 0, `git ${args.join(" ")}\n${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function makeRepo(branch = "main") {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-"));
+  git(root, ["init", `--initial-branch=${branch}`]);
+  git(root, ["config", "user.email", "codex@example.com"]);
+  git(root, ["config", "user.name", "Codex Test"]);
+  git(root, ["config", "core.hooksPath", ".git/no-hooks"]);
+  return root;
+}
+
+function write(root, relative, content) {
+  const absolute = path.join(root, relative);
+  fs.mkdirSync(path.dirname(absolute), { recursive: true });
+  fs.writeFileSync(absolute, content);
+}
+
+function commit(root, relative, content, message) {
+  write(root, relative, content);
+  git(root, ["add", "--", relative]);
+  git(root, ["commit", "-m", message]);
+}
+
+before(() => {
+  gitConfigGlobal = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-git-")), "gitconfig");
+  fs.writeFileSync(gitConfigGlobal, "");
+  for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]) {
+    envSnapshot[key] = process.env[key];
+  }
+  process.env.GIT_CONFIG_GLOBAL = gitConfigGlobal;
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+});
+
+after(() => {
+  for (const [key, value] of Object.entries(envSnapshot)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(path.dirname(gitConfigGlobal), { recursive: true, force: true });
+});
+
+describe("resolveProjectSettingsIsolation", () => {
+  it("flags a tracked, staged, or untracked project-config change and ignores other files", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "init");
+      commit(root, "CLAUDE.md", "base\n", "instructions");
+      write(root, "app.js", "export const value = 2;\n");
+      assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
+
+      write(root, "CLAUDE.md", "changed\n");
+      const tracked = resolveProjectSettingsIsolation(root);
+      assert.equal(tracked.settingSources, "user");
+      assert.deepEqual(tracked.paths, ["CLAUDE.md"]);
+
+      git(root, ["add", "--", "CLAUDE.md"]);
+      git(root, ["restore", "--source=HEAD", "--worktree", "--", "CLAUDE.md"]);
+      const staged = resolveProjectSettingsIsolation(root);
+      assert.equal(staged.settingSources, "user");
+      assert.deepEqual(staged.paths, ["CLAUDE.md"]);
+
+      git(root, ["reset", "--hard", "HEAD"]);
+      write(root, "docs/CLAUDE.md", "nested\n");
+      const untracked = resolveProjectSettingsIsolation(root);
+      assert.equal(untracked.settingSources, "user");
+      assert.deepEqual(untracked.paths, ["docs/CLAUDE.md"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not count an ignored untracked file or a nested .mcp.json", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "init");
+      write(root, ".gitignore", ".claude/settings.local.json\n");
+      write(root, ".claude/settings.local.json", "{}\n");
+      write(root, "pkg/.mcp.json", "{}\n");
+      assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
+
+      write(root, ".mcp.json", "{}\n");
+      const rootMcp = resolveProjectSettingsIsolation(root);
+      assert.equal(rootMcp.settingSources, "user");
+      assert.deepEqual(rootMcp.paths, [".mcp.json"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not flag a branch that is only behind the default branch", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "CLAUDE.md", "base\n", "init");
+      git(root, ["checkout", "-b", "feature"]);
+      git(root, ["checkout", "main"]);
+      commit(root, "CLAUDE.md", "main moved\n", "main moves");
+      git(root, ["checkout", "feature"]);
+      assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("flags a clean checkout of a branch that changed .claude/settings.json", () => {
+    const root = makeRepo();
+    try {
+      commit(root, ".claude/settings.json", "{\"hooks\":[]}\n", "hook a");
+      git(root, ["checkout", "-b", "feature"]);
+      commit(root, ".claude/settings.json", "{\"hooks\":[\"b\"]}\n", "hook b");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.settingSources, "user");
+      assert.deepEqual(decision.paths, [".claude/settings.json"]);
+      assert.match(decision.note, /merge-base with main/);
+      assert.match(decision.note, /\.claude\/settings\.json/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps project settings when no default branch can be detected", () => {
+    const root = makeRepo("feature");
+    try {
+      commit(root, ".claude/settings.json", "{}\n", "settings");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.settingSources, undefined);
+      assert.equal(decision.note, null);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("caps the note at a few paths", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "init");
+      write(root, ".claude/a.json", "{}\n");
+      write(root, ".claude/b.json", "{}\n");
+      write(root, ".mcp.json", "{}\n");
+      write(root, "CLAUDE.md", "x\n");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.paths.length, 4);
+      assert.match(decision.note, /and 1 more/);
+      assert.doesNotMatch(decision.note, /CLAUDE\.md/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
