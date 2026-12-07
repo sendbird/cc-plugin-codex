@@ -651,13 +651,28 @@ const FRIENDLY_ALIASES = new Set(["fable", "opus", "sonnet", "haiku"]);
 // No per-model effort defaults. Which effort levels a model supports — and what
 // it falls back to — is owned by Claude Code, not this plugin: Haiku 4.5 is not
 // in the reasoning-effort model tier at all. Any table here would have to track
-// the host's model catalog and would rot exactly like the pinned model IDs did,
-// so `--effort` is forwarded only when the user asks for it.
+// the host's model catalog and would rot exactly like the pinned model IDs did.
+// `--effort` is forwarded only for an explicit value or CC_PLUGIN_CODEX_DEFAULT_EFFORT.
+function configuredEnv(name) {
+  return String(process.env[name] ?? "").trim();
+}
+
 export function resolveDefaultModel(model) {
   if (model == null || String(model).trim() === "") {
-    return String(process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL ?? "").trim() || DEFAULT_MODEL;
+    return configuredEnv("CC_PLUGIN_CODEX_DEFAULT_MODEL") || DEFAULT_MODEL;
   }
   return model;
+}
+
+// Explicit effort wins. Otherwise use CC_PLUGIN_CODEX_DEFAULT_EFFORT, validated
+// with the same rules as --effort. Blank means no effort. Invalid is an error.
+export function resolveConfiguredEffort(effort) {
+  if (effort != null && String(effort).trim() !== "") {
+    return resolveEffort(effort);
+  }
+  const configured = configuredEnv("CC_PLUGIN_CODEX_DEFAULT_EFFORT");
+  if (!configured) return undefined;
+  return resolveEffort(configured);
 }
 
 export function resolveModel(model) {
@@ -712,11 +727,14 @@ export function buildArgs(prompt, options = {}) {
   // Gate on the resolved value, not the raw input: both resolvers return
   // undefined for whitespace-only strings, and pushing undefined into argv
   // throws ERR_INVALID_ARG_TYPE in spawn().
-  const model = resolveModel(options.model);
+  // Callers that already chose a model (including the opus fallback) pass it in.
+  // Callers that omit model, such as the stop-review gate, get the env model
+  // only. An unset env does not invent --model opus.
+  const model = resolveModel(options.model) || resolveModel(configuredEnv("CC_PLUGIN_CODEX_DEFAULT_MODEL"));
   if (model) {
     args.push("--model", model);
   }
-  const effort = resolveEffort(options.effort);
+  const effort = resolveConfiguredEffort(options.effort);
   if (effort) {
     args.push("--effort", effort);
   }

@@ -12,7 +12,7 @@
  * - Uses claude-cli.mjs instead of app-server/broker
  * - Friendly model aliases canonicalize to lowercase; other names pass through
  * - Default model when --model is unset: CC_PLUGIN_CODEX_DEFAULT_MODEL, then opus
- * - No effort default: --effort is forwarded only when the user passes it
+ * - Default effort when --effort is unset: CC_PLUGIN_CODEX_DEFAULT_EFFORT, else none
  * - Claude CLI effort values: low, medium, high, xhigh, max
  * - Legacy effort aliases: none|minimal -> low
  * - Review gate matches upstream setup semantics: Stop hook runs when enabled
@@ -44,7 +44,7 @@ import {
   runClaudeAdversarialReview,
   cancelClaudeProcess,
   resolveModel,
-  resolveEffort,
+  resolveConfiguredEffort,
   resolveDefaultModel,
   SANDBOX_READ_ONLY_TOOLS,
   createSandboxSettings,
@@ -1545,6 +1545,7 @@ async function handleReviewCommand(argv, config) {
 
   const requestedModel = resolveModel(options.model);
   const resolvedModel = resolveDefaultModel(requestedModel);
+  const resolvedEffort = resolveConfiguredEffort(options.effort);
 
   await withReleasedReservation(workspaceRoot, explicitJobId, async () => {
     // Validate inside the reservation guard so failures do not leak markers.
@@ -1570,7 +1571,7 @@ async function handleReviewCommand(argv, config) {
         base: options.base,
         scope: options.scope,
         model: resolvedModel,
-        effort: options.effort,
+        effort: resolvedEffort,
         focusText,
         reviewName: config.reviewName,
         markViewedOnSuccess
@@ -1592,7 +1593,7 @@ async function handleReviewCommand(argv, config) {
           base: options.base,
           scope: options.scope,
           model: resolvedModel,
-          effort: options.effort,
+          effort: resolvedEffort,
           focusText,
           reviewName: config.reviewName,
           onProgress: progress,
@@ -1646,7 +1647,7 @@ async function handleTask(argv) {
 
   const requestedModel = resolveModel(options.model);
   const model = resolveDefaultModel(requestedModel);
-  const effort = options.effort ? resolveEffort(options.effort) : null;
+  const effort = resolveConfiguredEffort(options.effort);
   const prompt = readTaskPrompt(cwd, options, positionals);
   const markViewedOnSuccess = resolveMarkViewedOnSuccess(
     options["view-state"],

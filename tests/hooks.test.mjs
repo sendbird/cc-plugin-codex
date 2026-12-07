@@ -176,16 +176,21 @@ function createHookEnvironment(options = {}) {
     initGitRepo(workspaceDir);
   }
 
+  const env = {
+    ...process.env,
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    PATH: `${binDir}${path.delimiter}${process.env.PATH || ""}`,
+  };
+  // The gate forwards these only when set. Scrub the parent so the default
+  // argv assertion stays "neither variable is set".
+  delete env.CC_PLUGIN_CODEX_DEFAULT_MODEL;
+  delete env.CC_PLUGIN_CODEX_DEFAULT_EFFORT;
   return {
     rootDir,
     homeDir,
     workspaceDir,
-    env: {
-      ...process.env,
-      HOME: homeDir,
-      USERPROFILE: homeDir,
-      PATH: `${binDir}${path.delimiter}${process.env.PATH || ""}`,
-    },
+    env,
   };
 }
 
@@ -407,6 +412,74 @@ describe("hooks", () => {
         fs.realpathSync.native(server.env.CC_GIT_ROOT),
         fs.realpathSync.native(testEnv.workspaceDir)
       );
+    } finally {
+      cleanupHookEnvironment(testEnv);
+    }
+  });
+
+  it("stop-review hook forwards configured model and effort only when the env vars are set", () => {
+    const testEnv = createHookEnvironment();
+
+    try {
+      const stateDir = stateDirFor(testEnv.homeDir, testEnv.workspaceDir);
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(stateDir, "config.json"),
+        JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
+        "utf8"
+      );
+      const argsFile = path.join(testEnv.rootDir, "claude-args.json");
+      const result = runHook(
+        STOP_HOOK,
+        [],
+        {
+          cwd: testEnv.workspaceDir,
+          last_assistant_message: "review me",
+        },
+        {
+          ...testEnv.env,
+          CC_PLUGIN_CODEX_DEFAULT_MODEL: "  Sonnet  ",
+          CC_PLUGIN_CODEX_DEFAULT_EFFORT: " HIGH ",
+          CLAUDE_ARGS_FILE: argsFile,
+        }
+      );
+
+      assert.equal(result.stdout.trim(), "");
+      const claudeArgs = JSON.parse(fs.readFileSync(argsFile, "utf8"));
+      assert.equal(claudeArgs[claudeArgs.indexOf("--model") + 1], "sonnet");
+      assert.equal(claudeArgs[claudeArgs.indexOf("--effort") + 1], "high");
+    } finally {
+      cleanupHookEnvironment(testEnv);
+    }
+  });
+
+  it("stop-review hook blocks when the configured effort is invalid", () => {
+    const testEnv = createHookEnvironment();
+
+    try {
+      const stateDir = stateDirFor(testEnv.homeDir, testEnv.workspaceDir);
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(stateDir, "config.json"),
+        JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
+        "utf8"
+      );
+      const result = runHook(
+        STOP_HOOK,
+        [],
+        {
+          cwd: testEnv.workspaceDir,
+          last_assistant_message: "review me",
+        },
+        {
+          ...testEnv.env,
+          CC_PLUGIN_CODEX_DEFAULT_EFFORT: "ultra",
+        }
+      );
+
+      const payload = JSON.parse(result.stdout);
+      assert.equal(payload.decision, "block");
+      assert.match(payload.reason ?? "", /Unsupported effort "ultra"/);
     } finally {
       cleanupHookEnvironment(testEnv);
     }
