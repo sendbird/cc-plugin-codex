@@ -146,16 +146,66 @@ export function formatCommandFailure(result) {
  * `comm` is left out because a legitimate `exec` (a shell wrapper launching
  * Claude) changes it while the process lives on.
  */
-export function getProcessIdentity(pid) {
-  if (process.platform === 'darwin') {
-    const row = runCommandChecked('ps', ['-o', 'lstart=', '-p', String(pid)]);
-    return row.stdout.trim();
-  } else {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const closeParen = stat.lastIndexOf(')');
-    const fields = stat.slice(closeParen + 2).split(' ');
-    return fields[19]; // starttime field
+// PowerShell wraps a .NET throw, so the message is localized and a typed
+// catch can miss the inner Win32Exception. Exit 5 is ERROR_ACCESS_DENIED.
+// Exit 2 is GetProcessById's ArgumentException (the process is gone).
+const WINDOWS_IDENTITY_DENIED_STATUS = 5;
+
+function windowsIdentityCommand(pid) {
+  return `
+try {
+  $p = [System.Diagnostics.Process]::GetProcessById(${pid})
+  [Console]::Out.Write($p.StartTime.ToUniversalTime().Ticks)
+} catch {
+  $ex = $_.Exception
+  $denied = $false
+  $missing = $false
+  while ($null -ne $ex) {
+    if ($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -eq 5) { $denied = $true }
+    if ($ex -is [System.ArgumentException]) { $missing = $true }
+    $ex = $ex.InnerException
   }
+  if ($denied) { exit ${WINDOWS_IDENTITY_DENIED_STATUS} }
+  if ($missing) { exit 2 }
+  throw
+}`.trim();
+}
+
+export function getProcessIdentity(pid, options = {}) {
+  const platform = options.platform ?? process.platform;
+
+  if (platform === "win32") {
+    if (!Number.isSafeInteger(pid) || pid <= 0) {
+      throw new TypeError("PID must be a positive safe integer.");
+    }
+    const runCommandImpl = options.runCommandImpl ?? runCommand;
+    // Process start time is stable for the lifetime of a Windows PID.
+    const result = runCommandImpl("powershell.exe", [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      windowsIdentityCommand(pid),
+    ]);
+    if (result.error) throw result.error;
+    if (result.status === WINDOWS_IDENTITY_DENIED_STATUS) {
+      throw Object.assign(new Error(formatCommandFailure(result)), { code: "EACCES" });
+    }
+    if (result.status !== 0) {
+      throw new Error(formatCommandFailure(result));
+    }
+    return result.stdout.trim();
+  }
+
+  if (platform === "darwin") {
+    const row = runCommandChecked("ps", ["-o", "lstart=", "-p", String(pid)]);
+    return row.stdout.trim();
+  }
+
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const closeParen = stat.lastIndexOf(")");
+  const fields = stat.slice(closeParen + 2).split(" ");
+  return fields[19]; // starttime field
 }
 
 /**
