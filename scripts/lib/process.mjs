@@ -146,6 +146,31 @@ export function formatCommandFailure(result) {
  * `comm` is left out because a legitimate `exec` (a shell wrapper launching
  * Claude) changes it while the process lives on.
  */
+// PowerShell wraps a .NET throw, so the message is localized and a typed
+// catch can miss the inner Win32Exception. Exit 5 is ERROR_ACCESS_DENIED.
+// Exit 2 is GetProcessById's ArgumentException (the process is gone).
+const WINDOWS_IDENTITY_DENIED_STATUS = 5;
+
+function windowsIdentityCommand(pid) {
+  return `
+try {
+  $p = [System.Diagnostics.Process]::GetProcessById(${pid})
+  [Console]::Out.Write($p.StartTime.ToUniversalTime().Ticks)
+} catch {
+  $ex = $_.Exception
+  $denied = $false
+  $missing = $false
+  while ($null -ne $ex) {
+    if ($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -eq 5) { $denied = $true }
+    if ($ex -is [System.ArgumentException]) { $missing = $true }
+    $ex = $ex.InnerException
+  }
+  if ($denied) { exit ${WINDOWS_IDENTITY_DENIED_STATUS} }
+  if ($missing) { exit 2 }
+  throw
+}`.trim();
+}
+
 export function getProcessIdentity(pid, options = {}) {
   const platform = options.platform ?? process.platform;
 
@@ -153,29 +178,23 @@ export function getProcessIdentity(pid, options = {}) {
     if (!Number.isSafeInteger(pid) || pid <= 0) {
       throw new TypeError("PID must be a positive safe integer.");
     }
-    const runCommandCheckedImpl =
-      options.runCommandCheckedImpl ?? runCommandChecked;
+    const runCommandImpl = options.runCommandImpl ?? runCommand;
     // Process start time is stable for the lifetime of a Windows PID.
-    let row;
-    try {
-      row = runCommandCheckedImpl("powershell.exe", [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToUniversalTime().Ticks`,
-      ]);
-    } catch (error) {
-      // A non-zero PowerShell exit has no errno. Access denied is a denied
-      // probe, same as EPERM from ps, not a dead process. ENOENT (PowerShell
-      // missing) stays a failed probe.
-      if (error?.code === "EPERM" || error?.code === "EACCES") throw error;
-      if (/access is denied/i.test(error?.message ?? "")) {
-        throw Object.assign(new Error(error.message), { code: "EACCES" });
-      }
-      throw error;
+    const result = runCommandImpl("powershell.exe", [
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      windowsIdentityCommand(pid),
+    ]);
+    if (result.error) throw result.error;
+    if (result.status === WINDOWS_IDENTITY_DENIED_STATUS) {
+      throw Object.assign(new Error(formatCommandFailure(result)), { code: "EACCES" });
     }
-    return row.stdout.trim();
+    if (result.status !== 0) {
+      throw new Error(formatCommandFailure(result));
+    }
+    return result.stdout.trim();
   }
 
   if (platform === "darwin") {

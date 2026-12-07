@@ -378,44 +378,59 @@ describe("getProcessIdentity", () => {
     let invocation = null;
     const identity = getProcessIdentity(12345, {
       platform: "win32",
-      runCommandCheckedImpl: (command, args) => {
+      runCommandImpl: (command, args) => {
         invocation = { command, args };
-        return { stdout: "638935200000000000\r\n" };
+        return { status: 0, stdout: "638935200000000000\r\n", error: null };
       },
     });
 
     assert.equal(identity, "638935200000000000");
     assert.equal(invocation?.command, "powershell.exe");
-    assert.deepEqual(invocation?.args, [
+    assert.deepEqual(invocation?.args.slice(0, 4), [
       "-NoLogo",
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      "[System.Diagnostics.Process]::GetProcessById(12345).StartTime.ToUniversalTime().Ticks",
     ]);
+    const command = invocation?.args[4];
+    assert.match(command, /GetProcessById\(12345\)/);
+    assert.match(command, /NativeErrorCode -eq 5/);
+    assert.match(command, /exit 5/);
+    assert.match(command, /ArgumentException/);
+    assert.match(command, /exit 2/);
   });
 
-  it("surfaces a Windows access-denied identity probe as EACCES", () => {
+  it("maps the Windows access-denied exit status to EACCES", () => {
     assert.throws(
       () =>
         getProcessIdentity(12345, {
           platform: "win32",
-          runCommandCheckedImpl: () => {
-            throw new Error("powershell.exe: Access is denied");
-          },
+          runCommandImpl: () => ({
+            command: "powershell.exe",
+            args: ["-Command", "identity"],
+            status: 5,
+            stdout: "",
+            stderr: "액세스가 거부되었습니다",
+            error: null,
+          }),
         }),
       (error) => error?.code === "EACCES",
     );
   });
 
-  it("does not treat a missing Windows process as a denied probe", () => {
+  it("keeps a missing Windows process a failed probe", () => {
     assert.throws(
       () =>
         getProcessIdentity(12345, {
           platform: "win32",
-          runCommandCheckedImpl: () => {
-            throw new Error("powershell.exe: Cannot find a process with the process identifier 12345");
-          },
+          runCommandImpl: () => ({
+            command: "powershell.exe",
+            args: ["-Command", "identity"],
+            status: 2,
+            stdout: "",
+            stderr: "",
+            error: null,
+          }),
         }),
       (error) => error?.code !== "EACCES" && error?.code !== "EPERM",
     );
@@ -426,7 +441,7 @@ describe("getProcessIdentity", () => {
       () =>
         getProcessIdentity("12345; Write-Output unsafe", {
           platform: "win32",
-          runCommandCheckedImpl: () => {
+          runCommandImpl: () => {
             throw new Error("PowerShell should not run");
           },
         }),
