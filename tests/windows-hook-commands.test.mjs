@@ -27,14 +27,27 @@ function hookCommands() {
   return commands;
 }
 
-function runCommand(command, input) {
+function hookEnv(pluginRoot) {
+  return {
+    ...process.env,
+    PLUGIN_ROOT: pluginRoot,
+  };
+}
+
+function runCommand(command, input, pluginRoot) {
+  const env = hookEnv(pluginRoot);
+  if (process.platform === "win32") {
+    return spawnSync(process.env.COMSPEC || "cmd.exe", ["/C", `"${command}"`], {
+      input,
+      encoding: "utf8",
+      env,
+      windowsVerbatimArguments: true,
+    });
+  }
   return spawnSync("sh", ["-c", command], {
     input,
     encoding: "utf8",
-    env: {
-      ...process.env,
-      PLUGIN_ROOT: PROJECT_ROOT,
-    },
+    env,
   });
 }
 
@@ -56,7 +69,7 @@ describe("windows hook commands", () => {
   it("runs each Windows command with PLUGIN_ROOT set", () => {
     for (const hook of hookCommands()) {
       const input = JSON.stringify({ hook_event_name: hook.eventName, cwd: PROJECT_ROOT });
-      const result = runCommand(hook.commandWindows, input);
+      const result = runCommand(hook.commandWindows, input, PROJECT_ROOT);
       assert.equal(
         result.status,
         0,
@@ -68,14 +81,7 @@ describe("windows hook commands", () => {
 
   it("fails the Windows command when PLUGIN_ROOT does not contain the hook", () => {
     const hook = hookCommands()[0];
-    const result = spawnSync("sh", ["-c", hook.commandWindows], {
-      input: "{}",
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PLUGIN_ROOT: path.dirname(PROJECT_ROOT),
-      },
-    });
+    const result = runCommand(hook.commandWindows, "{}", path.dirname(PROJECT_ROOT));
     assert.notEqual(result.status, 0);
   });
 
