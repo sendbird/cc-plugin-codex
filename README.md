@@ -350,6 +350,12 @@ npx cc-plugin-codex update
 npx cc-plugin-codex uninstall
 ```
 
+## Authentication
+
+This plugin does not offer Claude.ai login, and it does not collect, store, or intermediate Claude.ai credentials or session tokens. It spawns the `claude` CLI installed for the current user. Sign-in is `claude auth login`, which completes through Anthropic's own flow.
+
+When `ANTHROPIC_API_KEY` is already set, setup and the review gate treat the CLI as authenticated. That check only tests that the variable is non-empty. The key is not written to logs, files, or arguments. The spawned CLI inherits the current process environment.
+
 ## Troubleshooting
 
 **`$cc:setup` reports Claude Code not found**
