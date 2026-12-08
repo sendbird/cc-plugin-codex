@@ -27,6 +27,7 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test:cross-platform
+      - run: npm run test:integration:windows
 
   macos-full:
     name: Full CI (macos-latest)
