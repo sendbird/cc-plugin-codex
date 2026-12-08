@@ -2392,9 +2392,9 @@ rl.on("line", (line) => {
       const storedJob = readStoredJobById(testEnv, launch.jobId);
       assert.ok(storedJob, "expected queued background job to be persisted");
       assert.equal(storedJob.status, "queued");
-      assert.equal(typeof storedJob.pid, "number");
-      assert.equal(typeof storedJob.pidIdentity, "string");
-      assert.ok(storedJob.pidIdentity.length > 0);
+      assert.equal(typeof storedJob.ownerPid, "number");
+      assert.equal(typeof storedJob.ownerPidIdentity, "string");
+      assert.ok(storedJob.ownerPidIdentity.length > 0);
 
       await waitForTerminalResult(testEnv, launch.jobId, sessionEnv);
     } finally {

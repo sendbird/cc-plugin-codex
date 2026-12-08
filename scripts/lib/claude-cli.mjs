@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { normalizePathSlashes, resolvePluginRuntimeRoot } from "./codex-paths.mjs";
 import {
   getProcessIdentity,
+  isProcessAlive,
   terminateProcessTree,
   validateProcessIdentity,
 } from "./process.mjs";
@@ -1105,15 +1106,20 @@ export async function cancelClaudeProcess(pid, pidIdentity, options = {}) {
     }
   }
 
-  // SIGTERM to entire process group
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
+  const killImpl = options.killImpl ?? process.kill.bind(process);
+  const signaled = signalProcessGroup(pid, "SIGTERM", killImpl);
+  if (signaled === "gone") {
     return { cancelled: true, note: "Process not found" };
+  }
+  if (signaled === "denied") {
+    return { cancelled: false, note: "Operation not permitted" };
+  }
+  if (signaled instanceof Error) {
+    return { cancelled: false, note: signaled.message };
   }
 
   // Wait for process group to die
-  const dead = await waitForProcessGroup(pid, 5000);
+  const dead = await waitForProcessGroup(pid, 5000, killImpl);
   if (dead) {
     return { cancelled: true };
   }
@@ -1126,11 +1132,15 @@ export async function cancelClaudeProcess(pid, pidIdentity, options = {}) {
     };
   }
 
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {}
+  const killed = signalProcessGroup(pid, "SIGKILL", killImpl);
+  if (killed === "denied") {
+    return { cancelled: false, note: "Operation not permitted" };
+  }
+  if (killed instanceof Error) {
+    return { cancelled: false, note: killed.message };
+  }
 
-  const killedDead = await waitForProcessGroup(pid, 3000);
+  const killedDead = await waitForProcessGroup(pid, 3000, killImpl);
   if (killedDead) {
     return { cancelled: true };
   }
@@ -1141,20 +1151,56 @@ export async function cancelClaudeProcess(pid, pidIdentity, options = {}) {
   };
 }
 
-function isProcessGroupAlive(pgid) {
+function signalDenied(error) {
+  return error?.code === "EPERM" || error?.code === "EACCES";
+}
+
+// ESRCH means the process is gone. EPERM/EACCES means it is not: try the pid
+// itself, and if that is denied too the cancel did not happen.
+function signalProcessGroup(pid, signal, killImpl) {
   try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch {
-    return false;
+    killImpl(-pid, signal);
+    return "signaled";
+  } catch (error) {
+    if (error?.code === "ESRCH") return "gone";
+    if (!signalDenied(error)) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+    try {
+      killImpl(pid, signal);
+      return "signaled";
+    } catch (inner) {
+      if (inner?.code === "ESRCH") return "gone";
+      if (signalDenied(inner)) return "denied";
+      return inner instanceof Error ? inner : new Error(String(inner));
+    }
   }
 }
 
-async function waitForProcessGroup(pgid, timeoutMs) {
+function isProcessGroupAlive(pgid, killImpl = process.kill.bind(process)) {
+  // EPERM/EACCES on the group is inconclusive. macOS returns EPERM for a
+  // zombie session leader, and kill(pid, 0) still succeeds until reaping.
+  // ESRCH on either probe means the leader is gone. A direct EPERM means
+  // the leader is alive. A zombie leader is dead even when the group probe
+  // itself succeeds.
+  try {
+    killImpl(-pgid, 0);
+  } catch (error) {
+    if (!signalDenied(error)) return false;
+  }
+  try {
+    killImpl(pgid, 0);
+  } catch (error) {
+    return signalDenied(error);
+  }
+  return isProcessAlive(pgid);
+}
+
+async function waitForProcessGroup(pgid, timeoutMs, killImpl) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (!isProcessGroupAlive(pgid)) return true;
+    if (!isProcessGroupAlive(pgid, killImpl)) return true;
     await new Promise((r) => setTimeout(r, 100));
   }
-  return !isProcessGroupAlive(pgid);
+  return !isProcessGroupAlive(pgid, killImpl);
 }

@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import process from "node:process";
 
-import { terminateProcessTree } from "./process.mjs";
+import { getProcessIdentity, terminateProcessTree } from "./process.mjs";
 import { nowIso, ensureStateDir, getCurrentSession, patchJob, readJobFile, resolveJobLogFile, writeJobFile, cleanupOldJobs, transitionJob } from "./state.mjs";
 
 export { nowIso };
@@ -218,40 +218,62 @@ export function createProgressReporter({ stderr = false, logFile = null, onEvent
   };
 }
 
+function currentProcessIdentity() {
+  try {
+    return getProcessIdentity(process.pid);
+  } catch {
+    return null;
+  }
+}
+
+function skippedTrackedJob() {
+  return {
+    exitStatus: 0,
+    threadId: null,
+    turnId: null,
+    payload: null,
+    rendered: "",
+    summary: "",
+  };
+}
+
 export async function runTrackedJob(job, runner, options = {}) {
   const logFile = options.logFile ?? job.logFile ?? null;
-  const running = {
-    startedAt: nowIso(),
-    phase: "starting",
-    pid: job.pid ?? null,
-    pidIdentity: job.pidIdentity ?? null,
-    logFile,
-  };
+  const startedAt = nowIso();
   const existing = readJobFile(job.workspaceRoot, job.id);
   if (!existing) {
     writeJobFile(job.workspaceRoot, job.id, {
       ...job,
       status: "running",
-      ...running,
+      startedAt,
+      phase: "starting",
+      pid: job.pid ?? null,
+      pidIdentity: job.pidIdentity ?? null,
+      ownerPid: process.pid,
+      ownerPidIdentity: currentProcessIdentity(),
+      logFile,
     });
   } else if (existing.status !== "running") {
+    // Only queued becomes running. cancelling/cancelled must not resurrect,
+    // and must not throw into a path that writes failed over them.
+    const ownerPidIdentity = currentProcessIdentity();
     const transition = transitionJob(
       job.workspaceRoot,
       job.id,
-      [existing.status],
+      ["queued"],
       "running",
-      {
-        ...running,
-        // A missing pid stays null so a later cancel still reads null, not undefined.
-        // A pid already stored on the job wins over the caller's pid.
-        pid: existing.pid ?? job.pid ?? null,
-        pidIdentity: existing.pidIdentity ?? job.pidIdentity ?? null,
-      }
+      (current) => ({
+        startedAt,
+        phase: "starting",
+        logFile,
+        pid: current.pid ?? null,
+        pidIdentity: current.pidIdentity ?? null,
+        ownerPid: current.ownerPid ?? process.pid,
+        ownerPidIdentity: current.ownerPidIdentity ?? ownerPidIdentity,
+      })
     );
-    if (!transition.transitioned && transition.previousStatus !== "running") {
-      throw new Error(
-        `Job ${job.id} is ${transition.previousStatus}, so it was not marked running.`
-      );
+    if (!transition.transitioned) {
+      return skippedTrackedJob();
     }
   }
 
@@ -286,6 +308,8 @@ export async function runTrackedJob(job, runner, options = {}) {
       turnId: execution.turnId ?? null,
       pid: null,
       pidIdentity: null,
+      ownerPid: null,
+      ownerPidIdentity: null,
       phase: completionStatus === "completed" ? "done" : "failed",
       completedAt,
       summary: execution.summary,
@@ -314,6 +338,8 @@ export async function runTrackedJob(job, runner, options = {}) {
       errorMessage,
       pid: null,
       pidIdentity: null,
+      ownerPid: null,
+      ownerPidIdentity: null,
       phase: "failed",
       completedAt,
       logFile: options.logFile ?? job.logFile ?? null
