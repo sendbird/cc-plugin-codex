@@ -508,6 +508,28 @@ describe("cancelResolvedJob", () => {
     }
   });
 
+  it("finalizes a recycled pid as cancelled without signaling", async () => {
+    const repoDir = createTempGitRepo();
+    try {
+      writeFailedCancel(repoDir, "recycled");
+      const { workspaceRoot, job } = resolveCancelableJob(repoDir, "recycled");
+      let signaled = false;
+      const outcome = await cancelResolvedJob(workspaceRoot, job, {
+        platform: "linux",
+        validateProcessIdentityImpl: () => false,
+        killImpl: () => {
+          signaled = true;
+        },
+      });
+      assert.equal(signaled, false);
+      assert.equal(outcome.finalStatus, "cancelled");
+      assert.match(outcome.note, /already exited/);
+      assert.equal(readJobFile(workspaceRoot, "recycled").pid, null);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
   it("records a gone process as cancelled and keeps the pid when the signal is denied", async () => {
     const repoDir = createTempGitRepo();
     try {
