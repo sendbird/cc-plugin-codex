@@ -4,7 +4,7 @@
  */
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -588,6 +588,98 @@ describe("casJobStatus", () => {
     } finally {
       try { fs.unlinkSync(path.join(resolveJobsDir(PROJECT_CWD), `${lockJobId}.json`)); } catch {}
       try { fs.unlinkSync(lockFile); } catch {}
+    }
+  });
+
+  it("does not let a pid patch revert a running status", async () => {
+    const repoDir = createTempGitRepo();
+    const id = "test-pid-patch-race";
+    const marker = path.join(repoDir, "read-marker");
+    const preload = path.join(repoDir, "delay-job-read.mjs");
+    const stateHref = pathToFileURL(path.join(PROJECT_CWD, "scripts", "lib", "state.mjs")).href;
+    fs.writeFileSync(
+      preload,
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        "const delayMs = Number(process.env.JOB_READ_DELAY_MS || 0);",
+        "const marker = process.env.JOB_READ_MARKER;",
+        "const orig = fs.readFileSync;",
+        "fs.readFileSync = function (filePath, ...rest) {",
+        "  const data = orig.call(fs, filePath, ...rest);",
+        "  if (",
+        "    delayMs > 0 &&",
+        "    typeof filePath === \"string\" &&",
+        "    filePath.includes(`${path.sep}jobs${path.sep}`) &&",
+        "    filePath.endsWith(\".json\")",
+        "  ) {",
+        "    if (marker) fs.writeFileSync(marker, \"1\");",
+        "    const end = Date.now() + delayMs;",
+        "    while (Date.now() < end) {}",
+        "  }",
+        "  return data;",
+        "};",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    writeJobFile(repoDir, id, {
+      id,
+      status: "queued",
+      phase: "queued",
+      pid: null,
+      pidIdentity: null,
+    });
+    let stderr = "";
+    let child;
+    const exitPromise = new Promise((resolve) => {
+      child = spawn(
+        process.execPath,
+        [
+          "--import",
+          pathToFileURL(preload).href,
+          "--input-type=module",
+          "-e",
+          `import { patchJob } from ${JSON.stringify(stateHref)};
+           patchJob(process.argv[1], process.argv[2], { pid: 4242, pidIdentity: "ident-4242" });`,
+          repoDir,
+          id,
+        ],
+        {
+          env: {
+            ...process.env,
+            JOB_READ_DELAY_MS: "150",
+            JOB_READ_MARKER: marker,
+          },
+          stdio: ["ignore", "ignore", "pipe"],
+        }
+      );
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+      });
+      child.on("close", resolve);
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!fs.existsSync(marker)) {
+        if (Date.now() > deadline) {
+          throw new Error(`pid patch did not read the job: ${stderr}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const transition = transitionJob(repoDir, id, ["queued"], "running", {
+        phase: "starting",
+      });
+      assert.equal(transition.transitioned, true);
+      assert.equal(await exitPromise, 0, stderr);
+      const finalJob = readJobFile(repoDir, id);
+      assert.equal(finalJob.status, "running");
+      assert.equal(finalJob.pid, 4242);
+      assert.equal(finalJob.pidIdentity, "ident-4242");
+    } finally {
+      child?.kill();
+      fs.rmSync(resolveStateDir(repoDir), { recursive: true, force: true });
+      fs.rmSync(repoDir, { recursive: true, force: true });
     }
   });
 });

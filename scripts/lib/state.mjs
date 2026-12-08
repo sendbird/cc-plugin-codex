@@ -490,29 +490,49 @@ export function reapStaleJobs(cwd, jobs) {
   });
 }
 
+function withJobLock(cwd, jobId, fn) {
+  const jobFile = resolveJobFile(cwd, jobId);
+  const lockFile = `${jobFile}.lock`;
+  ensureStateDir(cwd);
+  const fd = acquireJobLock(lockFile);
+  try {
+    return fn(jobFile);
+  } finally {
+    releaseJobLock(lockFile, fd);
+  }
+}
+
 export function upsertJob(cwd, jobPatch) {
-  const existing = jobPatch.id ? readJobFile(cwd, jobPatch.id) : null;
-  const timestamp = nowIso();
-  const job = existing
-    ? { ...existing, ...jobPatch, updatedAt: timestamp }
-    : { createdAt: timestamp, updatedAt: timestamp, ...jobPatch };
-  writeJobFile(cwd, job.id, job);
-  return job;
+  return withJobLock(cwd, jobPatch.id, () => {
+    const existing = readJobFile(cwd, jobPatch.id);
+    const timestamp = nowIso();
+    const job = existing
+      ? { ...existing, ...jobPatch, updatedAt: timestamp }
+      : { createdAt: timestamp, updatedAt: timestamp, ...jobPatch };
+    writeJobFile(cwd, job.id, job);
+    return job;
+  });
 }
 
 export function patchJob(cwd, jobId, patch) {
-  const existing = readJobFile(cwd, jobId);
-  if (!existing) {
+  const jobFile = resolveJobFile(cwd, jobId);
+  if (!fs.existsSync(jobFile)) {
     return null;
   }
-  const next = {
-    ...existing,
-    ...patch,
-    id: jobId,
-    updatedAt: nowIso(),
-  };
-  writeJobFile(cwd, jobId, next);
-  return next;
+  return withJobLock(cwd, jobId, () => {
+    const existing = readJobFile(cwd, jobId);
+    if (!existing) {
+      return null;
+    }
+    const next = {
+      ...existing,
+      ...patch,
+      id: jobId,
+      updatedAt: nowIso(),
+    };
+    writeJobFile(cwd, jobId, next);
+    return next;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -684,14 +704,10 @@ export function casJobStatus(cwd, jobId, expected, next, extra = {}) {
 }
 
 export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
-  const jobFile = resolveJobFile(cwd, jobId);
-  const lockFile = jobFile + ".lock";
   const expectedList = Array.isArray(expectedStatuses)
     ? expectedStatuses
     : [expectedStatuses];
-  const fd = acquireJobLock(lockFile);
-
-  try {
+  return withJobLock(cwd, jobId, (jobFile) => {
     const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
     if (!expectedList.includes(job.status)) {
       return {
@@ -713,9 +729,7 @@ export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
       previousStatus: job.status,
       job: updatedJob,
     };
-  } finally {
-    releaseJobLock(lockFile, fd);
-  }
+  });
 }
 
 // ---------------------------------------------------------------------------

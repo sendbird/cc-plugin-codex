@@ -13,7 +13,7 @@ import fs from "node:fs";
 import process from "node:process";
 
 import { terminateProcessTree } from "./process.mjs";
-import { nowIso, ensureStateDir, getCurrentSession, patchJob, resolveJobLogFile, writeJobFile, cleanupOldJobs, transitionJob } from "./state.mjs";
+import { nowIso, ensureStateDir, getCurrentSession, patchJob, readJobFile, resolveJobLogFile, writeJobFile, cleanupOldJobs, transitionJob } from "./state.mjs";
 
 export { nowIso };
 
@@ -219,16 +219,36 @@ export function createProgressReporter({ stderr = false, logFile = null, onEvent
 }
 
 export async function runTrackedJob(job, runner, options = {}) {
-  const runningRecord = {
-    ...job,
-    status: "running",
-    startedAt: nowIso(),
-    phase: "starting",
-    pid: job.pid ?? null, // Preserve queued worker PID until onSpawn replaces it
-    pidIdentity: job.pidIdentity ?? null,
-    logFile: options.logFile ?? job.logFile ?? null
-  };
-  writeJobFile(job.workspaceRoot, job.id, runningRecord);
+  const logFile = options.logFile ?? job.logFile ?? null;
+  const existing = readJobFile(job.workspaceRoot, job.id);
+  if (!existing) {
+    writeJobFile(job.workspaceRoot, job.id, {
+      ...job,
+      status: "running",
+      startedAt: nowIso(),
+      phase: "starting",
+      pid: job.pid ?? null,
+      pidIdentity: job.pidIdentity ?? null,
+      logFile,
+    });
+  } else if (existing.status !== "running") {
+    const transition = transitionJob(
+      job.workspaceRoot,
+      job.id,
+      [existing.status],
+      "running",
+      {
+        startedAt: nowIso(),
+        phase: "starting",
+        logFile,
+      }
+    );
+    if (!transition.transitioned && transition.previousStatus !== "running") {
+      throw new Error(
+        `Job ${job.id} is ${transition.previousStatus}, so it was not marked running.`
+      );
+    }
+  }
 
   // onSpawn callback: persist Claude child PID/identity at spawn time
   // Guarded by status check — only write if job is still running (cancel may have won)
