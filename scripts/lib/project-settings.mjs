@@ -60,6 +60,16 @@ function noIsolation() {
   return { settingSources: undefined, note: null, paths: [] };
 }
 
+// Exit 0 is a commit. Exit 1 may be an unborn branch, which `symbolic-ref`
+// confirms. Any other status is not an unborn HEAD.
+function unbornFromVerifyStatus(repoRoot, status) {
+  if (status === 0) return false;
+  if (status !== 1) return null;
+  const symbolic = git(repoRoot, ["symbolic-ref", "--quiet", "HEAD"]);
+  if (symbolic.error) throw symbolic.error;
+  return symbolic.status === 0;
+}
+
 // One rev-parse for the toplevel and HEAD. Exit 0 is root plus commit.
 // Exit 1 with a root line is a repository whose HEAD does not resolve
 // (an unborn branch). Exit 128, or no root line, is not a repository.
@@ -71,13 +81,31 @@ function inspectCheckout(cwd) {
     throw result.error;
   }
   const root = String(result.stdout ?? "").split("\n")[0].trim();
-  if (result.status === 0 && root) return { root, unborn: false };
-  if (result.status === 1 && root) {
-    const symbolic = git(root, ["symbolic-ref", "--quiet", "HEAD"]);
-    if (symbolic.error) throw symbolic.error;
-    return { root, unborn: symbolic.status === 0 };
+  if (!root) return null;
+  const unborn = unbornFromVerifyStatus(root, result.status);
+  if (unborn == null) return null;
+  return { root, unborn };
+}
+
+/**
+ * `--setting-sources` for one Claude run.
+ * A branch review always passes `user`: the checkout may come from anyone.
+ * A working-tree review or a task decides from the repository root the caller
+ * already resolved. A null root is not a repository and loads project settings.
+ */
+export function settingSourcesForRun(repoRoot, mode) {
+  if (mode !== "working-tree" && mode !== "task") {
+    return { settingSources: "user", note: null };
   }
-  return null;
+  if (!repoRoot) return noIsolation();
+  const head = git(repoRoot, ["rev-parse", "--verify", "-q", "HEAD"]);
+  if (head.error) {
+    if (head.error.code === "ENOENT") return noIsolation();
+    throw head.error;
+  }
+  const unborn = unbornFromVerifyStatus(repoRoot, head.status);
+  if (unborn == null) return noIsolation();
+  return isolateAt(repoRoot, unborn);
 }
 
 function isolateAt(repoRoot, unborn) {
