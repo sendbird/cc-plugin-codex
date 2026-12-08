@@ -123,7 +123,10 @@ describe("codex app-server start errors", () => {
       );
       process.env.CC_PLUGIN_CODEX_EXECUTABLE = process.execPath;
       process.env.CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON = JSON.stringify([server]);
-      process.env.CC_PLUGIN_CODEX_APP_SERVER_TIMEOUT_MS = "200";
+      // The server must register its SIGTERM handler before the timeout
+      // fires. A 200ms timeout lost that race when parallel test files slowed
+      // Node startup.
+      process.env.CC_PLUGIN_CODEX_APP_SERVER_TIMEOUT_MS = "1000";
 
       const started = Date.now();
       await assert.rejects(
@@ -135,8 +138,8 @@ describe("codex app-server start errors", () => {
         }
       );
       const elapsed = Date.now() - started;
-      assert.ok(elapsed >= 1500, `call settled in ${elapsed}ms, before the reap grace`);
-      assert.ok(elapsed < 5000, `call settled in ${elapsed}ms`);
+      assert.ok(elapsed >= 2500, `call settled in ${elapsed}ms, before the reap grace`);
+      assert.ok(elapsed < 6000, `call settled in ${elapsed}ms`);
 
       const pid = Number(fs.readFileSync(pidFile, "utf8"));
       assert.throws(
