@@ -30,6 +30,23 @@ test("the test process ignores system git config and never prompts", () => {
   assert.equal(process.env.GIT_TERMINAL_PROMPT, "0");
 });
 
+test("the marketplace snapshot list matches package.json files", () => {
+  const pkgFiles = JSON.parse(
+    fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8")
+  ).files;
+  const workflow = fs.readFileSync(
+    path.join(PROJECT_ROOT, ".github/workflows/update-marketplace.yml"),
+    "utf8"
+  );
+  const match = workflow.match(/for entry in \\\r?\n([\s\S]*?)\r?\n[ \t]+do\b/);
+  assert.ok(match, "update-marketplace.yml keeps an explicit snapshot file list");
+  const listed = match[1]
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/\\$/, "").trim())
+    .filter(Boolean);
+  assert.deepEqual(listed, pkgFiles);
+});
+
 test("spawned test children keep an allowlist and drop host Claude markers", () => {
   const previous = {
     CLAUDECODE: process.env.CLAUDECODE,
