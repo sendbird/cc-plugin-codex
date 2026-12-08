@@ -148,9 +148,8 @@ function cleanupWorktreeDir(worktreePath) {
  * hooks would run, `env` would reach the processes the child starts, and
  * `CLAUDE.md` and rules would reach the model. With `user`, project and local
  * settings do not load; user settings, managed settings and the `--settings`
- * file still do. A working-tree review runs in the user's own repository and
- * loads its project settings without a trust prompt: the plugin treats that
- * repository as trusted.
+ * file still do. A working-tree review does not set the flag here.
+ * `resolveProjectSettingsIsolation` decides that from the checkout.
  */
 export function createReviewIsolation(repoRoot, target, { label = "review" } = {}) {
   if (target?.mode === "working-tree") {

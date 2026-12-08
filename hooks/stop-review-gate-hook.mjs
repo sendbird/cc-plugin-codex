@@ -36,6 +36,7 @@ import {
 import {
   getClaudeAvailability,
   getClaudeAuthStatus,
+  settingSourcesGateSkipNote,
   cleanupReviewMcpConfig,
   cleanupSandboxSettings,
   createReviewMcpConfig,
@@ -81,16 +82,27 @@ function boundReasonForHookOutput(reason, runId) {
   return `${text.slice(0, MAX_INLINE_REASON_CHARS).trimEnd()}…${suffix}`;
 }
 
-function buildSetupNote(cwd) {
+function buildSetupSkip(cwd) {
   const availability = getClaudeAvailability(cwd);
   if (!availability.available) {
-    return `Claude Code is not set up for the review gate. ${availability.detail}. Run $cc:setup.`;
+    return {
+      status: "skipped_claude_not_ready",
+      reason: `Claude Code is not set up for the review gate. ${availability.detail}. Run $cc:setup.`,
+    };
   }
 
   const authStatus = getClaudeAuthStatus(cwd);
   if (!authStatus.loggedIn) {
     const detail = authStatus.detail ? ` ${authStatus.detail}.` : "";
-    return `Claude Code is not set up for the review gate.${detail} Run $cc:setup and, if needed, \`claude auth login\`.`;
+    return {
+      status: "skipped_claude_not_ready",
+      reason: `Claude Code is not set up for the review gate.${detail} Run $cc:setup and, if needed, \`claude auth login\`.`,
+    };
+  }
+
+  const versionNote = settingSourcesGateSkipNote(availability.detail);
+  if (versionNote) {
+    return { status: "skipped_claude_version", reason: versionNote };
   }
 
   return null;
@@ -195,6 +207,7 @@ async function runStopReview(cwd, input = {}) {
       maxTurns: 5,
       permissionMode: "dontAsk",
       settingsFile: sandboxSettingsFile,
+      settingSources: "user",
       mcpConfigFile,
       strictMcpConfig: true,
     });
@@ -412,15 +425,16 @@ async function main() {
     return;
   }
 
-  const setupNote = buildSetupNote(cwd);
-  if (setupNote) {
+  const setupSkip = buildSetupSkip(cwd);
+  if (setupSkip) {
     persistFinal({
-      status: "skipped_claude_not_ready",
-      reason: setupNote,
+      status: setupSkip.status,
+      reason: setupSkip.reason,
+      claudeInvoked: false,
       runningTaskNote,
       ...fingerprintFields,
     });
-    logNote(setupNote);
+    logNote(setupSkip.reason);
     logNote(runningTaskNote);
     return;
   }

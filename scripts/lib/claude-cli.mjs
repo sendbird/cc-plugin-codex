@@ -199,14 +199,35 @@ function isBelowSettingSourcesMin(parts) {
 
 /**
  * Warning text when a readable release is older than SETTING_SOURCES_MIN_VERSION.
- * Unreadable output returns null; branch reviews still refuse that at the gate.
+ * Unreadable output returns null; commands that isolate still refuse that output.
  * @visibleForTesting
  */
 export function branchReviewVersionWarning(versionOutput) {
   const release = readClaudeRelease(versionOutput);
   if (!release || !isBelowSettingSourcesMin(release.parts)) return null;
   const min = SETTING_SOURCES_MIN_VERSION.join(".");
-  return `Claude Code ${release.text} is older than ${min}. Branch reviews need Claude Code ${min} or later.`;
+  return `Claude Code ${release.text} is older than ${min}. Branch reviews, the turn-end review gate, and a review or rescue whose checkout changes project config need Claude Code ${min} or later.`;
+}
+
+/**
+ * Skip note for the unattended turn-end gate. Null when the release can apply
+ * `--setting-sources`. The gate must not block on an old or unreadable CLI.
+ * @visibleForTesting
+ */
+export function settingSourcesGateSkipNote(versionOutput) {
+  const min = SETTING_SOURCES_MIN_VERSION.join(".");
+  const release = readClaudeRelease(versionOutput);
+  if (!release) {
+    return (
+      `Cannot read a Claude Code release version from \`claude --version\` output ${JSON.stringify(versionOutput)}. ` +
+      `The turn-end review gate needs Claude Code ${min} or later, so this turn was not blocked. Update Claude Code.`
+    );
+  }
+  if (!isBelowSettingSourcesMin(release.parts)) return null;
+  return (
+    `Claude Code ${release.text} is older than ${min}. ` +
+    `The turn-end review gate needs Claude Code ${min} or later, so this turn was not blocked. Update Claude Code.`
+  );
 }
 
 /**

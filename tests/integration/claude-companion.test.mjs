@@ -1286,6 +1286,92 @@ rl.on("line", (line) => {
     }
   });
 
+  it("isolates working-tree review and rescue when project config differs from the default branch", () => {
+    const testEnv = createTestEnvironment();
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      seedWorkingTreeDiff(testEnv.workspaceDir);
+      const invocationFile = path.join(testEnv.rootDir, "project-settings-invocation.json");
+      const sourcesFor = (args) => {
+        fs.rmSync(invocationFile, { force: true });
+        const result = runCompanion(args, {
+          env: { ...testEnv.env, CLAUDE_INVOCATION_FILE: invocationFile },
+        });
+        const { args: claudeArgs } = JSON.parse(fs.readFileSync(invocationFile, "utf8"));
+        const index = claudeArgs.indexOf("--setting-sources");
+        return {
+          value: index === -1 ? undefined : claudeArgs[index + 1],
+          stdout: result.stdout,
+        };
+      };
+
+      const ordinary = sourcesFor([
+        "review",
+        "--cwd",
+        testEnv.workspaceDir,
+        "--scope",
+        "working-tree",
+      ]);
+      assert.equal(ordinary.value, undefined);
+      assert.doesNotMatch(ordinary.stdout, /Project settings were not loaded/);
+
+      fs.mkdirSync(path.join(testEnv.workspaceDir, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(testEnv.workspaceDir, ".claude", "settings.json"), "{}\n", "utf8");
+
+      for (const [command, focusText] of [
+        ["review", []],
+        ["adversarial-review", ["focus on settings"]],
+      ]) {
+        const isolated = sourcesFor([
+          command,
+          "--cwd",
+          testEnv.workspaceDir,
+          "--scope",
+          "working-tree",
+          ...focusText,
+        ]);
+        assert.equal(isolated.value, "user", command);
+        assert.match(isolated.stdout, /Project settings were not loaded/, command);
+        assert.match(isolated.stdout, /\.claude\/settings\.json/, command);
+      }
+
+      for (const extra of [[], ["--write"]]) {
+        const task = sourcesFor([
+          "task",
+          ...extra,
+          "--cwd",
+          testEnv.workspaceDir,
+          "--quiet-progress",
+          "isolate settings delay=20",
+        ]);
+        assert.equal(task.value, "user", extra.join(" ") || "read-only rescue");
+        assert.match(task.stdout, /Project settings were not loaded/);
+      }
+
+      fs.rmSync(invocationFile, { force: true });
+      const oldEnv = {
+        ...testEnv.env,
+        CLAUDE_VERSION_OUTPUT: "2.1.280 (Claude Code)",
+        CLAUDE_INVOCATION_FILE: invocationFile,
+      };
+      const refusedReview = runCompanionExpectFailure(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env: oldEnv }
+      );
+      assert.match(refusedReview.stderr, /2\.1\.281 or later/);
+      assert.equal(fs.existsSync(invocationFile), false);
+      const refusedRescue = runCompanionExpectFailure(
+        ["task", "--write", "--cwd", testEnv.workspaceDir, "--quiet-progress", "old cli delay=20"],
+        { env: oldEnv }
+      );
+      assert.match(refusedRescue.stderr, /2\.1\.281 or later/);
+      assert.equal(fs.existsSync(invocationFile), false);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
   it("refuses worktree reviews on a Claude CLI older than 2.1.281", () => {
     const testEnv = createTestEnvironment();
 
@@ -1348,10 +1434,10 @@ rl.on("line", (line) => {
       assert.equal(old.nextSteps.some((step) => /Install Claude Code/i.test(step)), false);
       assert.match(
         old.warnings.join("\n"),
-        /Claude Code 2\.1\.280 is older than 2\.1\.281\. Branch reviews need Claude Code 2\.1\.281 or later\./
+        /Claude Code 2\.1\.280 is older than 2\.1\.281\. Branch reviews, the turn-end review gate, and a review or rescue whose checkout changes project config need Claude Code 2\.1\.281 or later\./
       );
       assert.match(rendered.stdout, /Warnings:/);
-      assert.match(rendered.stdout, /Branch reviews need Claude Code 2\.1\.281 or later/);
+      assert.match(rendered.stdout, /Branch reviews, the turn-end review gate, and a review or rescue whose checkout changes project config need Claude Code 2\.1\.281 or later/);
       assert.match(rendered.stdout, /Status: (ready|needs attention)/);
       assert.equal(rendered.status, 0);
     } finally {
