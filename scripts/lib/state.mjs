@@ -21,6 +21,7 @@ import {
   LEGACY_PLUGIN_DATA_NAMESPACES,
   resolvePluginDataRoot,
   resolvePluginStateRoot,
+  canonicalPath,
   resolvePluginsDataRoot,
   samePath,
 } from "./codex-paths.mjs";
@@ -80,14 +81,6 @@ function removeIfEmpty(dirPath) {
       fs.rmdirSync(dirPath);
     }
   } catch {}
-}
-
-function canonicalPath(candidate) {
-  try {
-    return fs.realpathSync.native(candidate);
-  } catch {
-    return path.resolve(candidate);
-  }
 }
 
 function mergeDirectory(sourceDir, destinationDir) {
@@ -493,7 +486,7 @@ export function reapStaleJobs(cwd, jobs) {
 function withJobLock(cwd, jobId, fn) {
   const jobFile = resolveJobFile(cwd, jobId);
   const lockFile = `${jobFile}.lock`;
-  ensureStateDir(cwd);
+  fs.mkdirSync(path.dirname(jobFile), { recursive: true, mode: 0o700 });
   const fd = acquireJobLock(lockFile);
   try {
     return fn(jobFile);
@@ -502,25 +495,29 @@ function withJobLock(cwd, jobId, fn) {
   }
 }
 
+function readJobRecord(jobFile) {
+  try {
+    return JSON.parse(fs.readFileSync(jobFile, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 export function upsertJob(cwd, jobPatch) {
-  return withJobLock(cwd, jobPatch.id, () => {
-    const existing = readJobFile(cwd, jobPatch.id);
+  return withJobLock(cwd, jobPatch.id, (jobFile) => {
+    const existing = readJobRecord(jobFile);
     const timestamp = nowIso();
     const job = existing
       ? { ...existing, ...jobPatch, updatedAt: timestamp }
       : { createdAt: timestamp, updatedAt: timestamp, ...jobPatch };
-    writeJobFile(cwd, job.id, job);
+    writeAtomic(jobFile, job);
     return job;
   });
 }
 
 export function patchJob(cwd, jobId, patch) {
-  const jobFile = resolveJobFile(cwd, jobId);
-  if (!fs.existsSync(jobFile)) {
-    return null;
-  }
-  return withJobLock(cwd, jobId, () => {
-    const existing = readJobFile(cwd, jobId);
+  return withJobLock(cwd, jobId, (jobFile) => {
+    const existing = readJobRecord(jobFile);
     if (!existing) {
       return null;
     }
@@ -530,7 +527,7 @@ export function patchJob(cwd, jobId, patch) {
       id: jobId,
       updatedAt: nowIso(),
     };
-    writeJobFile(cwd, jobId, next);
+    writeAtomic(jobFile, next);
     return next;
   });
 }
@@ -611,10 +608,7 @@ function acquireJobLock(lockFile) {
       throw err;
     }
     try {
-      let offset = 0;
-      while (offset < payload.length) {
-        offset += fs.writeSync(fd, payload, offset);
-      }
+      fs.writeFileSync(fd, payload);
     } catch (err) {
       try { fs.closeSync(fd); } catch {}
       throw err;
