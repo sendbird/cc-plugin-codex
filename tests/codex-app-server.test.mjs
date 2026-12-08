@@ -103,4 +103,46 @@ describe("codex app-server start errors", () => {
     error.code = "EPERM";
     assert.equal(isCodexAppServerUnavailable(error), true);
   });
+
+  it(
+    "stops waiting when the app-server ignores SIGTERM",
+    { skip: process.platform === "win32" ? "Windows kill() terminates, so SIGTERM cannot be ignored" : false },
+    async () => {
+      const root = tempDir();
+      const pidFile = path.join(root, "pid");
+      const server = path.join(root, "ignore-term.mjs");
+      fs.writeFileSync(
+        server,
+        [
+          'import fs from "node:fs";',
+          `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+          'process.on("SIGTERM", () => {});',
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n")
+      );
+      process.env.CC_PLUGIN_CODEX_EXECUTABLE = process.execPath;
+      process.env.CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON = JSON.stringify([server]);
+      process.env.CC_PLUGIN_CODEX_APP_SERVER_TIMEOUT_MS = "200";
+
+      const started = Date.now();
+      await assert.rejects(
+        () => callCodexAppServer({ cwd: root, method: "config/read", params: {} }),
+        (error) => {
+          assert.equal(error.code, "ETIMEDOUT");
+          assert.equal(isCodexAppServerUnavailable(error), true);
+          return true;
+        }
+      );
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed >= 1500, `call settled in ${elapsed}ms, before the reap grace`);
+      assert.ok(elapsed < 5000, `call settled in ${elapsed}ms`);
+
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      assert.throws(
+        () => process.kill(pid, 0),
+        (error) => error?.code === "ESRCH"
+      );
+    }
+  );
 });
