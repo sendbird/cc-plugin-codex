@@ -1041,8 +1041,8 @@ async function executeTaskRun(request) {
   //   default  → read-only:       read+web tools only, OS sandbox limits writes to /tmp, no network
   // Permission modes: dontAsk enforces allowedTools; bypassPermissions ignores them.
   const sandboxMode = request.write ? "workspace-write" : "read-only";
-  const sandboxSettingsFile = createSandboxSettings(sandboxMode);
   const projectSettings = resolveProjectSettingsIsolation(workspaceRoot);
+  const sandboxSettingsFile = createSandboxSettings(sandboxMode);
 
   const claudeOptions = {
     model: request.model ?? undefined,
@@ -1592,10 +1592,10 @@ async function handleReviewCommand(argv, config) {
 
   const requestedModel = resolveModel(options.model);
   const resolvedModel = resolveDefaultModel(requestedModel);
-  const resolvedEffort = resolveConfiguredEffort(options.effort);
 
   await withReleasedReservation(workspaceRoot, explicitJobId, async () => {
     // Validate inside the reservation guard so failures do not leak markers.
+    const resolvedEffort = resolveConfiguredEffort(options.effort);
     config.validateRequest?.(target, focusText);
     assertDelegationAllowed(workspaceRoot, ownerSessionId, "review");
     const metadata = buildReviewJobMetadata(config.reviewName, target);

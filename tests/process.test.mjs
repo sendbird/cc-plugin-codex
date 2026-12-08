@@ -307,19 +307,58 @@ describe("terminateProcessTree", () => {
       assert.equal(result.method, "kill");
     });
 
-    it("detects 'not found' messages from taskkill stderr", () => {
+    it("treats taskkill exit 128 as not found when the process is gone", () => {
       const result = terminateProcessTree(99999, {
         platform: "win32",
         runCommandImpl: () => ({
           error: null,
           status: 128,
           stdout: "",
-          stderr: "ERROR: The process \"99999\" not found.",
+          stderr: "오류: 프로세스를 찾을 수 없습니다.",
         }),
+        killImpl: () => {
+          const error = new Error("ESRCH");
+          error.code = "ESRCH";
+          throw error;
+        },
       });
       assert.equal(result.attempted, true);
       assert.equal(result.delivered, false);
       assert.equal(result.method, "taskkill");
+    });
+
+    it("does not treat taskkill exit 128 as not found when the process is still alive", () => {
+      assert.throws(() =>
+        terminateProcessTree(12345, {
+          platform: "win32",
+          runCommandImpl: () => ({
+            error: null,
+            status: 128,
+            stdout: "",
+            stderr: "ERROR: The process \"12345\" not found.",
+          }),
+          killImpl: () => {},
+        })
+      );
+    });
+
+    it("does not trust an English not-found message when taskkill exits 1", () => {
+      assert.throws(() =>
+        terminateProcessTree(12345, {
+          platform: "win32",
+          runCommandImpl: () => ({
+            error: null,
+            status: 1,
+            stdout: "",
+            stderr: "ERROR: The process \"12345\" not found.",
+          }),
+          killImpl: () => {
+            const error = new Error("ESRCH");
+            error.code = "ESRCH";
+            throw error;
+          },
+        })
+      );
     });
   });
 });

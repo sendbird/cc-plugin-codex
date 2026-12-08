@@ -40,6 +40,8 @@ const TURN_BASELINE_FILE_PREFIX = "turn-baseline";
 const MAX_TERMINAL_JOBS_PER_SESSION = 100;
 export const MAX_STOP_REVIEW_HISTORY_ENTRIES = 200;
 const REAP_GRACE_MS = 2_000;
+// An empty lock is the window between create and write. Do not steal it.
+const LOCK_WRITE_GRACE_MS = 2_000;
 const RESERVED_JOB_FILE_MAX_AGE_MS = 60 * 60 * 1000;
 export const JOB_RESERVATION_SUFFIX = ".reserve";
 export const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "cancelling"]);
@@ -488,29 +490,49 @@ export function reapStaleJobs(cwd, jobs) {
   });
 }
 
+function withJobLock(cwd, jobId, fn) {
+  const jobFile = resolveJobFile(cwd, jobId);
+  const lockFile = `${jobFile}.lock`;
+  ensureStateDir(cwd);
+  const fd = acquireJobLock(lockFile);
+  try {
+    return fn(jobFile);
+  } finally {
+    releaseJobLock(lockFile, fd);
+  }
+}
+
 export function upsertJob(cwd, jobPatch) {
-  const existing = jobPatch.id ? readJobFile(cwd, jobPatch.id) : null;
-  const timestamp = nowIso();
-  const job = existing
-    ? { ...existing, ...jobPatch, updatedAt: timestamp }
-    : { createdAt: timestamp, updatedAt: timestamp, ...jobPatch };
-  writeJobFile(cwd, job.id, job);
-  return job;
+  return withJobLock(cwd, jobPatch.id, () => {
+    const existing = readJobFile(cwd, jobPatch.id);
+    const timestamp = nowIso();
+    const job = existing
+      ? { ...existing, ...jobPatch, updatedAt: timestamp }
+      : { createdAt: timestamp, updatedAt: timestamp, ...jobPatch };
+    writeJobFile(cwd, job.id, job);
+    return job;
+  });
 }
 
 export function patchJob(cwd, jobId, patch) {
-  const existing = readJobFile(cwd, jobId);
-  if (!existing) {
+  const jobFile = resolveJobFile(cwd, jobId);
+  if (!fs.existsSync(jobFile)) {
     return null;
   }
-  const next = {
-    ...existing,
-    ...patch,
-    id: jobId,
-    updatedAt: nowIso(),
-  };
-  writeJobFile(cwd, jobId, next);
-  return next;
+  return withJobLock(cwd, jobId, () => {
+    const existing = readJobFile(cwd, jobId);
+    if (!existing) {
+      return null;
+    }
+    const next = {
+      ...existing,
+      ...patch,
+      id: jobId,
+      updatedAt: nowIso(),
+    };
+    writeJobFile(cwd, jobId, next);
+    return next;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -535,6 +557,18 @@ function sleepSync(ms) {
   }
 }
 
+// This process's start identity never changes. Failures are not cached.
+let ownProcessIdentityCache;
+function ownProcessIdentity() {
+  if (ownProcessIdentityCache !== undefined) return ownProcessIdentityCache;
+  try {
+    ownProcessIdentityCache = getProcessIdentity(process.pid);
+  } catch {
+    return null;
+  }
+  return ownProcessIdentityCache;
+}
+
 function recoverStaleLock(lockFile) {
   if (!fs.existsSync(lockFile)) {
     return;
@@ -547,34 +581,26 @@ function recoverStaleLock(lockFile) {
     }
   } catch {
     try {
+      const age = Date.now() - fs.statSync(lockFile).mtimeMs;
+      if (Number.isFinite(age) && age < LOCK_WRITE_GRACE_MS) return;
       fs.unlinkSync(lockFile);
     } catch {}
   }
 }
 
-function writeLockOwnership(lockFile) {
-  let myIdentity = null;
-  try {
-    myIdentity = getProcessIdentity(process.pid);
-  } catch {}
-  fs.writeFileSync(
-    lockFile,
-    JSON.stringify({
-      pid: process.pid,
-      identity: myIdentity,
-      timestamp: Date.now(),
-    }),
-    { mode: 0o600 }
-  );
-}
-
 function acquireJobLock(lockFile) {
+  // Identity is resolved before the file exists, so the create/write window
+  // does not include a `ps` or `powershell.exe` spawn.
+  const payload = Buffer.from(JSON.stringify({
+    pid: process.pid,
+    identity: ownProcessIdentity(),
+    timestamp: Date.now(),
+  }));
   for (let attempt = 0; attempt < CAS_MAX_RETRIES; attempt++) {
     recoverStaleLock(lockFile);
+    let fd;
     try {
-      const fd = fs.openSync(lockFile, "wx");
-      writeLockOwnership(lockFile);
-      return fd;
+      fd = fs.openSync(lockFile, "wx", 0o600);
     } catch (err) {
       if (err.code === "EEXIST" && attempt < CAS_MAX_RETRIES - 1) {
         const delay =
@@ -584,6 +610,16 @@ function acquireJobLock(lockFile) {
       }
       throw err;
     }
+    try {
+      let offset = 0;
+      while (offset < payload.length) {
+        offset += fs.writeSync(fd, payload, offset);
+      }
+    } catch (err) {
+      try { fs.closeSync(fd); } catch {}
+      throw err;
+    }
+    return fd;
   }
   return null;
 }
@@ -668,14 +704,10 @@ export function casJobStatus(cwd, jobId, expected, next, extra = {}) {
 }
 
 export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
-  const jobFile = resolveJobFile(cwd, jobId);
-  const lockFile = jobFile + ".lock";
   const expectedList = Array.isArray(expectedStatuses)
     ? expectedStatuses
     : [expectedStatuses];
-  const fd = acquireJobLock(lockFile);
-
-  try {
+  return withJobLock(cwd, jobId, (jobFile) => {
     const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
     if (!expectedList.includes(job.status)) {
       return {
@@ -697,9 +729,7 @@ export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
       previousStatus: job.status,
       job: updatedJob,
     };
-  } finally {
-    releaseJobLock(lockFile, fd);
-  }
+  });
 }
 
 // ---------------------------------------------------------------------------
