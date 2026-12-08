@@ -244,6 +244,7 @@ describe("git marketplace over delayed HTTP", () => {
         assert.equal(update.status, 0, update.stderr || update.stdout || "update failed");
         assert.doesNotMatch(update.stderr, /unable to refresh marketplace|failed to copy plugin file/);
         const updatedMarkers = filesNamed(codexHome, "MARKER");
+        assert.ok(updatedMarkers.length > 0, "update should copy the marketplace marker");
         assert.ok(
           updatedMarkers.every((file) => fs.readFileSync(file, "utf8") === "two\n"),
           updatedMarkers.map((file) => `${file}=${fs.readFileSync(file, "utf8")}`).join("\n")
