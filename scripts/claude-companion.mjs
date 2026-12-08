@@ -2185,7 +2185,12 @@ async function handleCancel(argv) {
   appendLogLine(jobLogFile, `Cancel result: ${finalStatus}`);
   cleanupOldJobs(workspaceRoot);
 
-  const nextJob = { ...job, status: finalStatus, phase: finalStatus };
+  const nextJob = {
+    ...job,
+    status: finalStatus,
+    phase: finalStatus,
+    note: cancelResult.note ?? null,
+  };
   const payload = {
     jobId: job.id,
     status: finalStatus,

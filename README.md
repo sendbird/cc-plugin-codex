@@ -247,6 +247,8 @@ claude --resume <session-id>
 $cc:cancel task-abc123              # cancel a running job
 ```
 
+`$cc:cancel` signals the Claude process for that job. Run the companion command with escalated sandbox permissions, and do not try it first in the default sandbox.
+
 ### `$cc:setup`
 
 ```text

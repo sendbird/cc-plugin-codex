@@ -394,7 +394,12 @@ export function renderCancelReport(job) {
   const lines = ["# Claude Code Cancel", "", `Cancelled ${job.id}.`, ""];
   if (job.title) lines.push(`- Title: ${job.title}`);
   if (job.summary) lines.push(`- Summary: ${job.summary}`);
-  if (job.status === "cancel_failed") lines.push(`- Warning: Process group may still be alive. Manual cleanup: kill -9 -${job.pgid ?? job.pid}`);
+  if (job.status === "cancel_failed") {
+    lines.push(`- Warning: Process group may still be alive. Manual cleanup: kill -9 -${job.pgid ?? job.pid}`);
+    if (job.note === "Operation not permitted") {
+      lines.push("- The Codex sandbox may block signals to the Claude process; rerun `$cc:cancel` with escalated permissions.");
+    }
+  }
   lines.push("- Check `$cc:status` for the updated queue.");
   return `${lines.join("\n").trimEnd()}\n`;
 }
