@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createChildEnv } from "./support/child-env.mjs";
 
 const PROJECT_ROOT = path.resolve(fileURLToPath(new URL("../", import.meta.url)));
 
@@ -111,18 +112,22 @@ function copyMarketplaceFixture(sourceRoot, marketplaceName = "sendbird") {
   return marketplaceRoot;
 }
 
+function installerChildEnv(homeDir, extraEnv = {}) {
+  // The installer spawns the fake app-server with this env. Keep host Claude markers out.
+  return createChildEnv({
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    ...extraEnv,
+  });
+}
+
 function runInstaller(command, homeDir, sourceRoot, extraEnv = {}) {
   const result = spawnSync(
     process.execPath,
     [path.join(sourceRoot, "scripts", "installer-cli.mjs"), command],
     {
       cwd: sourceRoot,
-      env: {
-        ...process.env,
-        HOME: homeDir,
-        USERPROFILE: homeDir,
-        ...extraEnv,
-      },
+      env: installerChildEnv(homeDir, extraEnv),
       encoding: "utf8",
     }
   );
@@ -137,12 +142,7 @@ function runLocalPluginInstaller(command, pluginRoot, homeDir, extraEnv = {}) {
     [path.join(pluginRoot, "scripts", "local-plugin-install.mjs"), command, "--plugin-root", pluginRoot],
     {
       cwd: pluginRoot,
-      env: {
-        ...process.env,
-        HOME: homeDir,
-        USERPROFILE: homeDir,
-        ...extraEnv,
-      },
+      env: installerChildEnv(homeDir, extraEnv),
       encoding: "utf8",
     }
   );
@@ -157,12 +157,7 @@ function runLocalPluginInstallerExpectFailure(command, pluginRoot, homeDir, extr
     [path.join(pluginRoot, "scripts", "local-plugin-install.mjs"), command, "--plugin-root", pluginRoot],
     {
       cwd: pluginRoot,
-      env: {
-        ...process.env,
-        HOME: homeDir,
-        USERPROFILE: homeDir,
-        ...extraEnv,
-      },
+      env: installerChildEnv(homeDir, extraEnv),
       encoding: "utf8",
     }
   );
@@ -382,15 +377,59 @@ function installMarketplace(sourceRoot) {
   const marketplacePath = path.join(sourceRoot, ".agents", "plugins", "marketplace.json");
   const marketplace = JSON.parse(fs.readFileSync(marketplacePath, "utf8"));
   const installedRoot = path.join(codexHome, "marketplaces", marketplace.name);
-  fs.rmSync(installedRoot, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(installedRoot), { recursive: true });
-  fs.cpSync(sourceRoot, installedRoot, { recursive: true });
   const alreadyAdded = fs.existsSync(path.join(codexHome, "fake-marketplace-already-added"));
+  // Real 0.174 marketplace/add on an existing source returns the stale root and does not copy.
+  if (!alreadyAdded) {
+    fs.rmSync(installedRoot, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(installedRoot), { recursive: true });
+    fs.cpSync(sourceRoot, installedRoot, { recursive: true });
+  }
   return {
     alreadyAdded,
     installedRoot,
     marketplaceName: marketplace.name,
   };
+}
+
+function configuredMarketplaceSource(marketplaceName) {
+  const configPath = path.join(codexHome, "config.toml");
+  if (!fs.existsSync(configPath)) {
+    return null;
+  }
+  const header = "[marketplaces." + marketplaceName + "]";
+  let inSection = false;
+  for (const line of fs.readFileSync(configPath, "utf8").split(String.fromCharCode(10))) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      inSection = trimmed === header;
+      continue;
+    }
+    if (!inSection) {
+      continue;
+    }
+    const separator = trimmed.indexOf("=");
+    if (separator === -1 || trimmed.slice(0, separator).trim() !== "source") {
+      continue;
+    }
+    const raw = trimmed.slice(separator + 1).trim();
+    return raw.startsWith('"') ? JSON.parse(raw) : raw;
+  }
+  return null;
+}
+
+function refreshInstalledMarketplace(marketplaceName) {
+  const sourceRoot = configuredMarketplaceSource(marketplaceName);
+  if (!sourceRoot) {
+    throw new Error("missing configured marketplace source");
+  }
+  const installedRoot = path.join(codexHome, "marketplaces", marketplaceName);
+  fs.rmSync(installedRoot, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(installedRoot), { recursive: true });
+  fs.cpSync(sourceRoot, installedRoot, { recursive: true });
+}
+
+function startupAutoUpgradeSuppressed() {
+  return process.argv.includes("features.plugins=false");
 }
 
 function handleInstall(params) {
@@ -433,6 +472,11 @@ rl.on("line", (line) => {
   }
 
   if (message.method === "marketplace/upgrade") {
+    fs.writeFileSync(
+      path.join(codexHome, "fake-upgrade-argv.json"),
+      JSON.stringify(process.argv),
+      "utf8"
+    );
     const failFile = path.join(codexHome, "fake-marketplace-upgrade-fail");
     if (fs.existsSync(failFile)) {
       process.stdout.write(JSON.stringify({
@@ -443,15 +487,29 @@ rl.on("line", (line) => {
       return;
     }
     const errorsFile = path.join(codexHome, "fake-marketplace-upgrade-errors");
-    const errors = fs.existsSync(errorsFile)
-      ? [{ marketplaceName: message.params.marketplaceName, message: "marketplace upgrade failed" }]
-      : [];
+    const marketplaceName = message.params.marketplaceName;
+    let errors = [];
+    if (fs.existsSync(errorsFile)) {
+      errors = [{ marketplaceName, message: "marketplace upgrade failed" }];
+    } else if (!startupAutoUpgradeSuppressed()) {
+      // In-flight startup auto-upgrade renames the root out from under the copy.
+      fs.rmSync(
+        path.join(codexHome, "marketplaces", marketplaceName, ".agents", "plugins", "marketplace.json"),
+        { force: true }
+      );
+      errors = [{
+        marketplaceName,
+        message: "installed marketplace " + marketplaceName + " changed while auto-upgrade was in flight",
+      }];
+    } else {
+      refreshInstalledMarketplace(marketplaceName);
+    }
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
       id: message.id,
       result: {
-        selectedMarketplaces: [message.params.marketplaceName],
-        upgradedRoots: [],
+        selectedMarketplaces: [marketplaceName],
+        upgradedRoots: errors.length === 0 ? [path.join(codexHome, "marketplaces", marketplaceName)] : [],
         errors,
       },
     }) + "\\n");
@@ -839,13 +897,10 @@ function runShellWrapper(scriptName, homeDir, sourceRoot, extraEnv = {}) {
   const tarballPath = createFixtureTarball(sourceRoot);
   const result = spawnSync("bash", [path.join(PROJECT_ROOT, "scripts", scriptName)], {
     cwd: PROJECT_ROOT,
-    env: {
-      ...process.env,
-      HOME: homeDir,
-      USERPROFILE: homeDir,
+    env: installerChildEnv(homeDir, {
       CC_PLUGIN_CODEX_TARBALL_URL: `file://${tarballPath}`,
       ...extraEnv,
-    },
+    }),
     encoding: "utf8",
   });
 
@@ -866,6 +921,16 @@ function writeConfiguredMarketplace(homeDir, { name, sourceType, source }) {
     `[marketplaces.${name}]\nsource_type = "${sourceType}"\nsource = ${JSON.stringify(source)}\n`,
     "utf8"
   );
+}
+
+function seedInstalledMarketplace(codexHome, marketplaceRoot) {
+  const marketplace = JSON.parse(
+    fs.readFileSync(path.join(marketplaceRoot, ".agents", "plugins", "marketplace.json"), "utf8")
+  );
+  const installedRoot = path.join(codexHome, "marketplaces", marketplace.name);
+  fs.rmSync(installedRoot, { recursive: true, force: true });
+  fs.cpSync(marketplaceRoot, installedRoot, { recursive: true });
+  return installedRoot;
 }
 
 function methodIndex(requests, method) {
@@ -1061,6 +1126,10 @@ describe("installer-cli", () => {
       sourceType: "git",
       source: marketplaceRoot,
     });
+    const installedRoot = seedInstalledMarketplace(codexHome, marketplaceRoot);
+    const skillRelative = path.join("plugins", "cc", "skills", "review", "SKILL.md");
+    fs.writeFileSync(path.join(installedRoot, skillRelative), "STALE SNAPSHOT\n");
+    fs.writeFileSync(path.join(marketplaceRoot, skillRelative), "FRESH SNAPSHOT\n");
     fs.writeFileSync(path.join(codexHome, "fake-marketplace-already-added"), "1");
 
     const result = runInstaller("update", homeDir, sourceRoot, {
@@ -1072,13 +1141,21 @@ describe("installer-cli", () => {
     const requests = readFakeCodexLog(fakeCodex.logPath);
     const upgradeAt = methodIndex(requests, "marketplace/upgrade");
     const installAt = methodIndex(requests, "plugin/install");
+    assert.equal(
+      fs.readFileSync(
+        path.join(codexHome, "plugins", "cache", "sendbird", "cc", "local", "skills", "review", "SKILL.md"),
+        "utf8"
+      ),
+      "FRESH SNAPSHOT\n"
+    );
     assert.ok(methodIndex(requests, "marketplace/add") < upgradeAt);
     assert.ok(upgradeAt < installAt);
     assert.deepEqual(requests[upgradeAt].params, { marketplaceName: "sendbird" });
     assert.doesNotMatch(result.stderr, /unable to refresh marketplace/);
-    assert.ok(fs.existsSync(
-      path.join(codexHome, "plugins", "cache", "sendbird", "cc", "local", "skills", "review", "SKILL.md")
-    ));
+    assert.ok(
+      JSON.parse(fs.readFileSync(path.join(codexHome, "fake-upgrade-argv.json"), "utf8"))
+        .includes("features.plugins=false")
+    );
   });
 
   it("does not refresh a local marketplace source", () => {
@@ -1092,6 +1169,7 @@ describe("installer-cli", () => {
       sourceType: "local",
       source: marketplaceRoot,
     });
+    seedInstalledMarketplace(path.join(homeDir, ".codex"), marketplaceRoot);
     fs.writeFileSync(path.join(homeDir, ".codex", "fake-marketplace-already-added"), "1");
 
     runInstaller("install", homeDir, sourceRoot, {
@@ -1115,6 +1193,7 @@ describe("installer-cli", () => {
       sourceType: "git",
       source: "https://example.com/other.git",
     });
+    seedInstalledMarketplace(path.join(homeDir, ".codex"), marketplaceRoot);
     fs.writeFileSync(path.join(homeDir, ".codex", "fake-marketplace-already-added"), "1");
 
     runInstaller("update", homeDir, sourceRoot, {
@@ -1139,6 +1218,7 @@ describe("installer-cli", () => {
       sourceType: "git",
       source: marketplaceRoot,
     });
+    seedInstalledMarketplace(codexHome, marketplaceRoot);
     fs.writeFileSync(path.join(codexHome, "fake-marketplace-already-added"), "1");
     fs.writeFileSync(path.join(codexHome, "fake-marketplace-upgrade-fail"), "1");
 
@@ -1166,6 +1246,7 @@ describe("installer-cli", () => {
       sourceType: "git",
       source: marketplaceRoot,
     });
+    seedInstalledMarketplace(codexHome, marketplaceRoot);
     fs.writeFileSync(path.join(codexHome, "fake-marketplace-already-added"), "1");
     fs.writeFileSync(path.join(codexHome, "fake-marketplace-upgrade-errors"), "1");
 
@@ -1191,14 +1272,11 @@ describe("installer-cli", () => {
       [path.join(sourceRoot, "scripts", "installer-cli.mjs"), "install"],
       {
         cwd: sourceRoot,
-        env: {
-          ...process.env,
-          HOME: homeDir,
-          USERPROFILE: homeDir,
+        env: installerChildEnv(homeDir, {
           ...fakeCodex.env,
           CC_PLUGIN_CODEX_MARKETPLACE_SOURCE: marketplaceRoot,
           CC_PLUGIN_CODEX_MARKETPLACE_NAME: "sendbird",
-        },
+        }),
         encoding: "utf8",
       }
     );

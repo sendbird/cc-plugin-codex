@@ -246,6 +246,9 @@ async function addMarketplaceThroughCodex({ source, refName, sparsePaths }) {
   });
 }
 
+// Codex allows 30s per git command. ls-remote plus clone on a slow remote exceeds the 15s default.
+const MARKETPLACE_UPGRADE_TIMEOUT_MS = 120_000;
+
 async function refreshConfiguredGitMarketplace(marketplaceName) {
   let result;
   try {
@@ -253,6 +256,9 @@ async function refreshConfiguredGitMarketplace(marketplaceName) {
       cwd: PACKAGE_ROOT,
       method: "marketplace/upgrade",
       params: { marketplaceName },
+      timeoutMs: MARKETPLACE_UPGRADE_TIMEOUT_MS,
+      // Startup auto-upgrade renames the marketplace root while this RPC does. plugins=false skips that thread only.
+      configOverrides: ["features.plugins=false"],
     });
   } catch (error) {
     console.error(
