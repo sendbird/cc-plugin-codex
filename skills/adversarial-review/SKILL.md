@@ -57,7 +57,7 @@ Argument handling:
 - It supports working-tree review, branch review, and `--base <ref>`.
 - It does not support `--scope staged` or `--scope unstaged`.
 - Do not combine `--base <ref>` with `--scope working-tree`; the companion rejects that pair because a working-tree review always compares against `HEAD`.
-- Project settings follow `$cc:review`. A branch review always passes `--setting-sources user`. A working-tree review does that only when `.claude/**`, the repo-root `.mcp.json`, or `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md` at any depth differs from the merge-base with the default branch. The companion then prints one line naming those paths. Relay that note to the user unchanged. Claude Code older than 2.1.281 is refused for that isolated review.
+- Project settings follow `$cc:review`. A branch review always passes `--setting-sources user`. A working-tree review does that only when `.claude/**`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md` at any depth differs from the merge-base with the default branch, or the checkout shares no history with that branch. The companion then prints one line. Relay that note to the user unchanged. Claude Code older than 2.1.281 is refused for that isolated review.
 - Unlike `$cc:review`, it can still take extra focus text after the flags.
 - The companion review process itself always runs in the foreground. Background mode only changes how Codex launches that command.
 - For the detailed execution contract, treat the internal runtime reference at `../../internal-skills/review-runtime/runtime.md` as supporting guidance only. It is an internal reference document, not a public skill to invoke.

@@ -89,21 +89,68 @@ describe("resolveProjectSettingsIsolation", () => {
     }
   });
 
-  it("does not count an ignored untracked file or a nested .mcp.json", () => {
+  it("does not count an ignored file, and does count nested .claude and .mcp.json", () => {
     const root = makeRepo();
     try {
       commit(root, "app.js", "export const value = 1;\n", "init");
       write(root, ".gitignore", ".claude/settings.local.json\n");
       write(root, ".claude/settings.local.json", "{}\n");
-      write(root, "pkg/.mcp.json", "{}\n");
+      write(root, "foo.claude/x.json", "{}\n");
+      write(root, "archive.mcp.json", "{}\n");
       assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
 
-      write(root, ".mcp.json", "{}\n");
-      const rootMcp = resolveProjectSettingsIsolation(root);
-      assert.equal(rootMcp.settingSources, "user");
-      assert.deepEqual(rootMcp.paths, [".mcp.json"]);
+      write(root, "pkg/.mcp.json", "{}\n");
+      write(root, "pkg/.claude/settings.json", "{}\n");
+      const nested = resolveProjectSettingsIsolation(root);
+      assert.equal(nested.settingSources, "user");
+      assert.deepEqual(nested.paths, ["pkg/.claude/settings.json", "pkg/.mcp.json"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("sees an untracked repo-root config file when called from a subdirectory", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "init");
+      write(root, "pkg/app.js", "export const value = 2;\n");
+      write(root, ".claude/settings.json", "{}\n");
+      write(root, "CLAUDE.md", "root\n");
+      const decision = resolveProjectSettingsIsolation(path.join(root, "pkg"));
+      assert.equal(decision.settingSources, "user");
+      assert.deepEqual(decision.paths, [".claude/settings.json", "CLAUDE.md"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates a checkout that shares no history with the default branch", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "init");
+      git(root, ["checkout", "--orphan", "orphan"]);
+      git(root, ["rm", "-rf", "--cached", "."]);
+      commit(root, "other.js", "export const value = 2;\n", "orphan");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.settingSources, "user");
+      assert.deepEqual(decision.paths, []);
+      assert.equal(
+        decision.note,
+        "Project settings were not loaded because this checkout shares no history with main."
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps project settings outside a git repository", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-"));
+    try {
+      const decision = resolveProjectSettingsIsolation(dir);
+      assert.equal(decision.settingSources, undefined);
+      assert.equal(decision.note, null);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

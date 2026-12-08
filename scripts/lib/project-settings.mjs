@@ -2,7 +2,7 @@
  * Copyright 2026 Sendbird, Inc.
  * SPDX-License-Identifier: Apache-2.0
  */
-import { detectDefaultBranch } from "./git.mjs";
+import { detectDefaultBranch, getRepoRoot } from "./git.mjs";
 import { runCommand } from "./process.mjs";
 
 const INSTRUCTION_BASENAMES = new Set(["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"]);
@@ -13,16 +13,18 @@ function normalizeGitPath(relativePath) {
 }
 
 /**
- * Repo-root `.claude/**` and `.mcp.json`, plus instruction files at any depth.
- * Nested `.mcp.json` is not the file Claude loads for the project.
+ * `.claude/**` and `.mcp.json` at any depth, plus instruction files at any
+ * depth. Claude loads project settings from its cwd, so a nested `.claude/`
+ * or `.mcp.json` is in scope. `foo.claude` and `archive.mcp.json` are not.
  */
 function isProjectConfigPath(relativePath) {
   const normalized = normalizeGitPath(relativePath);
   if (!normalized || normalized.endsWith("/")) return false;
-  if (normalized === ".mcp.json") return true;
-  if (normalized === ".claude" || normalized.startsWith(".claude/")) return true;
-  const slash = normalized.lastIndexOf("/");
-  const base = slash === -1 ? normalized : normalized.slice(slash + 1);
+  const parts = normalized.split("/");
+  const claudeIndex = parts.indexOf(".claude");
+  if (claudeIndex !== -1 && claudeIndex < parts.length - 1) return true;
+  const base = parts[parts.length - 1];
+  if (base === ".mcp.json") return true;
   return INSTRUCTION_BASENAMES.has(base);
 }
 
@@ -57,24 +59,45 @@ function isolationNote(defaultBranch, paths) {
   return `Project settings were not loaded because these files differ from the merge-base with ${defaultBranch}: ${list}.`;
 }
 
+function repositoryRoot(cwd) {
+  try {
+    return getRepoRoot(cwd);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("not a git repository")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function noHistoryIsolation(defaultBranch) {
+  return {
+    settingSources: "user",
+    note: `Project settings were not loaded because this checkout shares no history with ${defaultBranch}.`,
+    paths: [],
+  };
+}
+
 /**
  * Whether a working-tree review or rescue should pass `--setting-sources user`.
- * Compares the worktree, including staged and unstaged edits, plus untracked
- * non-ignored files, to merge-base(HEAD, default branch). No default branch
- * keeps today's behavior and loads project settings. Branch reviews do not
- * use this; they always pass `user` in the review worktree.
+ * Resolves the git toplevel, then compares that worktree, including staged and
+ * unstaged edits plus untracked non-ignored files, to merge-base(HEAD, default
+ * branch). A subdirectory cwd still sees repo-root files. No merge-base
+ * isolates, because there is no trusted baseline. No default branch, and a
+ * directory that is not a git repository, keep today's behavior and load
+ * project settings. Branch reviews do not use this; they always pass `user`
+ * in the review worktree.
  */
-export function resolveProjectSettingsIsolation(repoRoot) {
+export function resolveProjectSettingsIsolation(cwd) {
   const none = { settingSources: undefined, note: null, paths: [] };
+  const repoRoot = repositoryRoot(cwd);
+  if (!repoRoot) return none;
   const defaultBranch = defaultBranchOrNull(repoRoot);
   if (!defaultBranch) return none;
 
   const mergeBaseResult = runCommand("git", ["merge-base", "HEAD", defaultBranch], { cwd: repoRoot });
   if (mergeBaseResult.error) throw mergeBaseResult.error;
-  if (mergeBaseResult.status !== 0) {
-    const detail = String(mergeBaseResult.stderr ?? "").trim() || "git merge-base failed";
-    throw new Error(`Cannot compare project settings with ${defaultBranch}: ${detail}`);
-  }
+  if (mergeBaseResult.status !== 0) return noHistoryIsolation(defaultBranch);
   const mergeBase = String(mergeBaseResult.stdout ?? "").trim();
 
   const names = new Set([
