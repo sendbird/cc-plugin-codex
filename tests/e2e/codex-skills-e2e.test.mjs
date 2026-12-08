@@ -172,6 +172,10 @@ function createEnvironment() {
       CODEX_HOME: codexHome,
       HOME: homeDir,
       USERPROFILE: homeDir,
+      // Codex runs git for its bundled marketplace; skip the system credential
+      // helper so macOS keychain prompts never appear for the throwaway HOME.
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TERMINAL_PROMPT: "0",
       FAKE_CLAUDE_LOG: claudeLogFile,
       PATH: `${binDir}${path.delimiter}${process.env.PATH || ""}`,
     },
