@@ -158,6 +158,29 @@ test("internal runtime references keep the active-root and notification invarian
   assert.match(rescueRuntime, /use that same steering message as the child's own final assistant message instead of echoing the raw companion result/i);
 });
 
+test("exec_command yield instructions stay inside the Codex 0.174 range", () => {
+  // shell_spec.rs: effective range is 250-30000 ms. Empty write_stdin polls are a different range.
+  const files = [
+    "skills/rescue/SKILL.md",
+    "skills/review/SKILL.md",
+    "skills/adversarial-review/SKILL.md",
+    "internal-skills/review-runtime/runtime.md",
+    "internal-skills/cli-runtime/runtime.md",
+  ];
+  const sentence = /if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits/i;
+  for (const file of files) {
+    const match = read(file).match(sentence);
+    assert.ok(match, `${file} is missing the exec_command yield instruction`);
+    for (const number of match[0].matchAll(/\d+/g)) {
+      const value = Number(number[0]);
+      assert.ok(
+        value >= 250 && value <= 30000,
+        `${file} cites yield ${value}, outside 250-30000`
+      );
+    }
+  }
+});
+
 test("review skills keep background execution outside the companion command", () => {
   const review = read("skills/review/SKILL.md");
   const adversarial = read("skills/adversarial-review/SKILL.md");
