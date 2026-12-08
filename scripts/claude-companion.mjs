@@ -681,24 +681,21 @@ async function handleSetup(argv) {
     pluginStateNextStep =
       "Restart Codex so the plugin-data writable roots take effect, then rerun `$cc:setup`.";
   };
-  const recordConfigureFailure = (error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    pluginStateReady = false;
-    pluginStateDetail = `unable to configure plugin data roots: ${message}`;
-    pluginStateNextStep =
-      error?.code === "ENOENT"
-        ? "The Codex executable failed to start. Check that Codex is installed and runnable, then rerun `$cc:setup`."
-        : `Allow ${pluginDataRoots.join(", ")} under ` +
-          "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
-          "restart Codex, then rerun `$cc:setup`.";
-  };
   try {
     writableRootChanged = await ensureCodexWritableRoots(cwd, pluginDataRoots);
   } catch (error) {
     if (isCodexAppServerUnavailable(error)) {
-      pluginRootProbeError = error;
+      pluginRootProbeError = error instanceof Error ? error.message : String(error);
     } else {
-      recordConfigureFailure(error);
+      const message = error instanceof Error ? error.message : String(error);
+      pluginStateReady = false;
+      pluginStateDetail = `unable to configure plugin data roots: ${message}`;
+      pluginStateNextStep =
+        error?.code === "ENOENT"
+          ? "The Codex executable failed to start. Check that Codex is installed and runnable, then rerun `$cc:setup`."
+          : `Allow ${pluginDataRoots.join(", ")} under ` +
+            "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
+            "restart Codex, then rerun `$cc:setup`.";
     }
   }
   if (writableRootChanged) {
@@ -720,9 +717,7 @@ async function handleSetup(argv) {
       if (pluginRootProbeError) {
         pluginStateDetail =
           "plugin data roots app-server check unavailable; direct plugin state access verified: " +
-          (pluginRootProbeError instanceof Error
-            ? pluginRootProbeError.message
-            : String(pluginRootProbeError));
+          pluginRootProbeError;
       }
     } catch (error) {
       recordPluginStateFailure(error);
