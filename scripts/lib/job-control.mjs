@@ -11,15 +11,19 @@
 
 import fs from "node:fs";
 
+import { cancelClaudeProcess } from "./claude-cli.mjs";
 import {
+  cleanupOldJobs,
   getConfig,
   getCurrentSession,
   listJobs,
+  nowIso,
   readJobFile,
   resolveJobFile,
   resolveJobLogFile,
+  transitionJob,
 } from "./state.mjs";
-import { SESSION_ID_ENV } from "./tracked-jobs.mjs";
+import { appendLogLine, SESSION_ID_ENV } from "./tracked-jobs.mjs";
 import { resolveWorkspaceRoot } from "./workspace.mjs";
 
 export const DEFAULT_MAX_STATUS_JOBS = 15;
@@ -87,6 +91,7 @@ function formatElapsedDuration(startValue, endValue = null) {
 }
 
 const ACTIVE_STATUSES = new Set(["queued", "running", "cancelling"]);
+const CANCELABLE_STATUSES = new Set(["queued", "running", "cancel_failed"]);
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "cancel_failed", "unknown"]);
 
 function inferJobPhase(job, progressPreview = []) {
@@ -235,7 +240,7 @@ export function resolveResultJob(cwd, reference) {
 export function resolveCancelableJob(cwd, reference) {
   const workspaceRoot = resolveWorkspaceRoot(cwd);
   const jobs = sortJobsNewestFirst(listJobs(workspaceRoot));
-  const activeJobs = jobs.filter((job) => job.status === "running" || job.status === "queued");
+  const activeJobs = jobs.filter((job) => CANCELABLE_STATUSES.has(job.status));
   if (reference) {
     const selected = matchJobReference(activeJobs, reference);
     if (!selected) throw new Error(`No active job found for "${reference}".`);
@@ -244,4 +249,94 @@ export function resolveCancelableJob(cwd, reference) {
   if (activeJobs.length === 1) return { workspaceRoot, job: activeJobs[0] };
   if (activeJobs.length > 1) throw new Error("Multiple Claude Code jobs are active. Pass a job id to $cc:cancel.");
   throw new Error("No active Claude Code jobs to cancel.");
+}
+
+// A failed cancel keeps the pid so a later $cc:cancel can signal the same group.
+// A process that is already gone is recorded as cancelled by cancelClaudeProcess.
+export async function cancelResolvedJob(workspaceRoot, job, options = {}) {
+  const transition = transitionJob(
+    workspaceRoot,
+    job.id,
+    ["running", "queued", "cancel_failed"],
+    "cancelling"
+  );
+  if (!transition.transitioned) {
+    return {
+      transitioned: false,
+      previousStatus: transition.previousStatus,
+    };
+  }
+
+  // pid is the claude group. With no claude yet, the owner is the kill target.
+  // Jobs from before ownerPid stored that process in pid.
+  const current = transition.job;
+  const claudePid = Number.isFinite(current.pid) && current.pid > 0 ? current.pid : null;
+  const ownerPid = Number.isFinite(current.ownerPid) && current.ownerPid > 0
+    ? current.ownerPid
+    : null;
+  const pid = claudePid ?? ownerPid;
+  const pidIdentity = claudePid != null
+    ? (current.pidIdentity ?? null)
+    : (current.ownerPidIdentity ?? null);
+  /** @type {{ cancelled: boolean, note?: string }} */
+  let cancelResult = { cancelled: true, note: "No PID to cancel" };
+  const jobLogFile = resolveJobLogFile(workspaceRoot, job.id);
+
+  if (pid && Number.isFinite(pid)) {
+    if (!pidIdentity) {
+      cancelResult = {
+        cancelled: false,
+        note: "Refusing to cancel a stored process without a PID identity.",
+      };
+    } else {
+      cancelResult = await cancelClaudeProcess(pid, pidIdentity, options);
+    }
+    appendLogLine(
+      jobLogFile,
+      cancelResult.cancelled
+        ? `Process cancelled.${cancelResult.note ? ` ${cancelResult.note}` : ""}`
+        : `Cancel attempt failed.${cancelResult.note ? ` ${cancelResult.note}` : ""}`
+    );
+  }
+
+  const completedAt = nowIso();
+  const finalStatus = cancelResult.cancelled ? "cancelled" : "cancel_failed";
+
+  if (finalStatus === "cancelled") {
+    transitionJob(workspaceRoot, job.id, ["cancelling"], "cancelled", {
+      completedAt,
+      errorMessage: "Cancelled by user.",
+      pid: null,
+      pidIdentity: null,
+      ownerPid: null,
+      ownerPidIdentity: null,
+      pgid: null,
+    });
+  } else {
+    // cancel_failed: PRESERVE PID/PGID for manual cleanup
+    transitionJob(workspaceRoot, job.id, ["cancelling"], "cancel_failed", {
+      completedAt,
+      errorMessage: `Cancel failed: ${cancelResult.note ?? "process group still alive"}`,
+      note: cancelResult.note ?? null,
+      pgid: pid,
+    });
+  }
+
+  appendLogLine(jobLogFile, `Cancel result: ${finalStatus}`);
+  cleanupOldJobs(workspaceRoot);
+
+  return {
+    transitioned: true,
+    finalStatus,
+    note: cancelResult.note,
+    reportJob: {
+      ...job,
+      status: finalStatus,
+      phase: finalStatus,
+      note: cancelResult.note ?? null,
+      // The stored pgid is written in this same turn. The report must show it
+      // on a first failure, before the caller reloads the job.
+      ...(finalStatus === "cancel_failed" ? { pgid: job.pgid ?? pid } : {}),
+    },
+  };
 }

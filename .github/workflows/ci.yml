@@ -37,7 +37,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm install -g @openai/codex
+      - run: npm install -g @openai/codex@0.174.0
       - run: codex --version
       - run: npm ci
       - run: npm run check:version-sync
@@ -57,7 +57,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm install -g @openai/codex
+      - run: npm install -g @openai/codex@0.174.0
       - run: codex --version
       - run: npm ci
       - run: npm run check:version-sync

@@ -11,6 +11,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createChildEnv } from "../support/child-env.mjs";
+
 import { SESSION_ID_ENV } from "../../scripts/lib/tracked-jobs.mjs";
 
 const PROJECT_ROOT = path.resolve(
@@ -178,13 +180,12 @@ function createTestEnvironment() {
     rootDir,
     homeDir,
     workspaceDir,
-    env: {
-      ...process.env,
+    env: createChildEnv({
       HOME: homeDir,
       USERPROFILE: homeDir,
       CODEX_HOME: path.join(homeDir, ".codex"),
       PATH: `${binDir}${path.delimiter}${process.env.PATH || ""}`,
-    },
+    }),
   };
 }
 
