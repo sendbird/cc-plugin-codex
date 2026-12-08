@@ -492,6 +492,7 @@ describe("cancelResolvedJob", () => {
       assert.deepEqual(byId.signals[0], [-4242, "SIGTERM"]);
       assert.equal(byId.stored.status, "cancelled");
       assert.equal(byId.stored.pid, null);
+      assert.equal(byId.stored.pgid, null);
       assert.equal(readJobFile(repoDir, "still-running").status, "running");
 
       writeFailedCancel(repoDir, "retry-default");
@@ -561,6 +562,25 @@ describe("cancelResolvedJob", () => {
       assert.equal(stored.status, "cancel_failed");
       assert.equal(stored.pid, 4242);
       assert.equal(stored.pgid, 4242);
+
+      writeJobFile(repoDir, "first-failure", {
+        id: "first-failure",
+        status: "running",
+        pid: 4242,
+        pidIdentity: "recorded-identity",
+        title: "Review",
+        createdAt: "2026-04-03T09:00:00Z",
+      });
+      const first = resolveCancelableJob(repoDir, "first-failure");
+      const firstOutcome = await cancelResolvedJob(first.workspaceRoot, first.job, {
+        platform: "linux",
+        validateProcessIdentityImpl: () => true,
+        killImpl: () => {
+          throw Object.assign(new Error("denied"), { code: "EPERM" });
+        },
+      });
+      assert.equal(firstOutcome.reportJob.pgid, 4242);
+      assert.equal(readJobFile(repoDir, "first-failure").pgid, 4242);
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }

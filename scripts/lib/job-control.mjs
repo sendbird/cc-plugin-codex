@@ -310,6 +310,7 @@ export async function cancelResolvedJob(workspaceRoot, job, options = {}) {
       pidIdentity: null,
       ownerPid: null,
       ownerPidIdentity: null,
+      pgid: null,
     });
   } else {
     // cancel_failed: PRESERVE PID/PGID for manual cleanup
@@ -333,6 +334,9 @@ export async function cancelResolvedJob(workspaceRoot, job, options = {}) {
       status: finalStatus,
       phase: finalStatus,
       note: cancelResult.note ?? null,
+      // The stored pgid is written in this same turn. The report must show it
+      // on a first failure, before the caller reloads the job.
+      ...(finalStatus === "cancel_failed" ? { pgid: job.pgid ?? pid } : {}),
     },
   };
 }
