@@ -47,6 +47,7 @@ import {
   SANDBOX_STOP_REVIEW_TOOLS,
 } from "../scripts/lib/claude-cli.mjs";
 import { getWorkingTreeFingerprint } from "../scripts/lib/git.mjs";
+import { binaryAvailable } from "../scripts/lib/process.mjs";
 import { SESSION_ID_ENV } from "../scripts/lib/tracked-jobs.mjs";
 import { resolveWorkspaceRoot } from "../scripts/lib/workspace.mjs";
 
@@ -85,6 +86,16 @@ function boundReasonForHookOutput(reason, runId) {
 }
 
 function buildSetupSkip(cwd) {
+  const gitBinary = binaryAvailable("git", ["--version"], { cwd });
+  if (!gitBinary.available && gitBinary.detail === "not found") {
+    return {
+      skip: {
+        status: "skipped_git_unavailable",
+        reason: "git is not installed, so the turn-end review gate cannot delimit this turn. The turn was not blocked. Install Git and retry.",
+      },
+    };
+  }
+
   const availability = getClaudeAvailability(cwd);
   if (!availability.available) {
     return {
@@ -359,12 +370,21 @@ function evaluateTurnEditGate(cwd, workspaceRoot, sessionId) {
       current,
     };
   } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    // A missing git binary is a setup skip. buildSetupSkip reports it.
+    if (error?.code === "ENOENT") {
+      return {
+        shouldSkipReview: false,
+        reason: `Turn-baseline comparison failed: ${detail}`,
+        baseline,
+        current: null,
+      };
+    }
     return {
-      shouldSkipReview: false,
-      reason:
-        error instanceof Error
-          ? `Turn-baseline comparison failed: ${error.message}`
-          : `Turn-baseline comparison failed: ${String(error)}`,
+      shouldSkipReview: true,
+      skipStatus: "skipped_turn_not_delimited",
+      skipNote: `Claude Code turn-end review skipped: this turn could not be delimited (${detail}). The turn was not blocked.`,
+      reason: `Turn-baseline comparison failed: ${detail}`,
       baseline,
       current: null,
     };

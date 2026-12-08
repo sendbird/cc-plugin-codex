@@ -249,7 +249,7 @@ export function assertSettingSourcesSupported(versionOutput) {
   if (!support.supported) {
     throw new Error(
       `Claude Code ${support.release.text} can load settings from the code under review even with --setting-sources. ` +
-        `Update Claude Code to ${support.min} or later to review a branch.`
+        `Update Claude Code to ${support.min} or later to review a branch, or a working tree or rescue whose checkout changes project config.`
     );
   }
 }
