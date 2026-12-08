@@ -558,14 +558,15 @@ function ensureClaudeReady(cwd, settingSources) {
     );
   }
   if (!authStatus.loggedIn) {
-    if (!settingSources) {
+    if (settingSources) {
       throw new Error(
-        "Claude Code CLI is not authenticated. Run `claude auth login` and retry."
+        "This run loads user-level settings only, because project settings were isolated or this is a branch review. " +
+          "Provider and auth settings that exist only in project or local settings, such as CLAUDE_CODE_USE_BEDROCK, ANTHROPIC_BASE_URL, or apiKeyHelper, must live in ~/.claude/settings.json or the environment. " +
+          "For a plain login, run `claude auth login` and retry."
       );
     }
-    const detail = authStatus.detail ?? "not authenticated";
     throw new Error(
-      `Claude Code CLI is ${detail}. Run \`claude auth login\` and retry.`
+      "Claude Code CLI is not authenticated. Run `claude auth login` and retry."
     );
   }
 }

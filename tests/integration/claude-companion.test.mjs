@@ -63,6 +63,9 @@ async function main() {
     if (process.env.CLAUDE_AUTH_LOG) {
       require("node:fs").appendFileSync(process.env.CLAUDE_AUTH_LOG, JSON.stringify(args) + "\\n");
     }
+    if (process.env.CLAUDE_AUTH_STATUS_EXIT) {
+      process.exit(Number(process.env.CLAUDE_AUTH_STATUS_EXIT));
+    }
     process.stdout.write("authenticated\\n");
     return;
   }
@@ -1416,6 +1419,41 @@ rl.on("line", (line) => {
         { env }
       );
       assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("explains a user-only auth failure separately from a plain login failure", () => {
+    const testEnv = createTestEnvironment();
+    const env = { ...testEnv.env, CLAUDE_AUTH_STATUS_EXIT: "1" };
+    delete env.ANTHROPIC_API_KEY;
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+
+      const branch = runCompanionExpectFailure(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "branch"],
+        { env }
+      );
+      assert.match(branch.stderr, /user-level settings only/);
+      assert.match(branch.stderr, /project settings were isolated or this is a branch review/);
+      assert.match(branch.stderr, /CLAUDE_CODE_USE_BEDROCK/);
+      assert.match(branch.stderr, /ANTHROPIC_BASE_URL/);
+      assert.match(branch.stderr, /apiKeyHelper/);
+      assert.match(branch.stderr, /~\/\.claude\/settings\.json/);
+      assert.match(branch.stderr, /claude auth login/);
+      assert.doesNotMatch(branch.stderr, /Claude Code CLI is not authenticated under/);
+
+      const workingTree = runCompanionExpectFailure(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.match(
+        workingTree.stderr,
+        /Claude Code CLI is not authenticated\. Run `claude auth login` and retry\./
+      );
+      assert.doesNotMatch(workingTree.stderr, /user-level settings only/);
     } finally {
       cleanupTestEnvironment(testEnv);
     }
