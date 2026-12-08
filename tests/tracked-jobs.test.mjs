@@ -7,8 +7,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   SESSION_ID_ENV,
@@ -21,7 +21,8 @@ import {
   createJobRecord,
   runTrackedJob,
 } from "../scripts/lib/tracked-jobs.mjs";
-import { clearCurrentSession, ensureStateDir, readJobFile, resolveJobFile, resolveJobLogFile, setCurrentSession, writeJobFile } from "../scripts/lib/state.mjs";
+import { clearCurrentSession, ensureStateDir, listJobs, readJobFile, resolveJobFile, resolveJobLogFile, setCurrentSession, writeJobFile } from "../scripts/lib/state.mjs";
+import { getProcessIdentity, isProcessAlive } from "../scripts/lib/process.mjs";
 
 const PROJECT_CWD = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -337,5 +338,255 @@ describe("runTrackedJob", () => {
     assert.equal(finalJob.status, "cancelling");
     assert.equal(finalJob.pid, null);
     fs.rmSync(repoDir, { recursive: true, force: true });
+  });
+
+  it("does not run a cancelled or cancelling job", async () => {
+    const repoDir = createTempGitRepo();
+    try {
+      for (const status of ["cancelled", "cancelling"]) {
+        const id = `tracked-${status}`;
+        writeJobFile(repoDir, id, {
+          id,
+          workspaceRoot: repoDir,
+          status,
+          errorMessage: "Cancelled by user.",
+          pid: null,
+          createdAt: nowIso(),
+        });
+        let ran = false;
+        await runTrackedJob(
+          { id, workspaceRoot: repoDir, status: "queued" },
+          async () => {
+            ran = true;
+            return {
+              exitStatus: 0,
+              payload: {},
+              rendered: "resurrected",
+              summary: "resurrected",
+            };
+          }
+        );
+        assert.equal(ran, false);
+        const stored = readJobFile(repoDir, id);
+        assert.equal(stored.status, status);
+        assert.equal(stored.errorMessage, "Cancelled by user.");
+      }
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a completed result while the owner is still finalizing", async () => {
+    const repoDir = createTempGitRepo();
+    const job = {
+      id: "tracked-owner-alive",
+      workspaceRoot: repoDir,
+      status: "queued",
+      title: "review",
+      createdAt: nowIso(),
+    };
+    writeJobFile(repoDir, job.id, job);
+    try {
+      const execution = await runTrackedJob(job, async (onSpawn) => {
+        onSpawn({ pid: 99999999, pidIdentity: "dead-claude" });
+        const jobFile = resolveJobFile(repoDir, job.id);
+        const stored = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+        const stale = new Date(Date.now() - 5000).toISOString();
+        fs.writeFileSync(
+          jobFile,
+          JSON.stringify({
+            ...stored,
+            createdAt: stale,
+            startedAt: stale,
+            updatedAt: stale,
+          })
+        );
+        listJobs(repoDir);
+        return {
+          exitStatus: 0,
+          threadId: "sess",
+          turnId: null,
+          payload: { ok: true },
+          rendered: "kept",
+          summary: "kept",
+        };
+      });
+      assert.equal(execution.exitStatus, 0);
+      const finalJob = readJobFile(repoDir, job.id);
+      assert.equal(finalJob.status, "completed");
+      assert.equal(finalJob.rendered, "kept");
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+});
+
+function spawnSleeper() {
+  return spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+}
+
+function stopProcess(pid) {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {}
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+}
+
+describe("cancel uses the locked kill target", () => {
+  const companion = path.join(PROJECT_CWD, "scripts", "claude-companion.mjs");
+
+  it("kills the owner when claude has not spawned", async () => {
+    const repoDir = createTempGitRepo();
+    const child = spawnSleeper();
+    const id = "cancel-owner-only";
+    try {
+      const ownerPidIdentity = getProcessIdentity(child.pid);
+      writeJobFile(repoDir, id, {
+        id,
+        workspaceRoot: repoDir,
+        status: "queued",
+        pid: null,
+        pidIdentity: null,
+        ownerPid: child.pid,
+        ownerPidIdentity,
+        createdAt: nowIso(),
+      });
+      const result = spawnSync(
+        process.execPath,
+        [companion, "cancel", "--cwd", repoDir, "--json", id],
+        { encoding: "utf8", env: process.env }
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).status, "cancelled");
+      assert.equal(isProcessAlive(child.pid), false);
+    } finally {
+      stopProcess(child.pid);
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("kills a legacy pid when the job has no ownerPid", async () => {
+    const repoDir = createTempGitRepo();
+    const child = spawnSleeper();
+    const id = "cancel-legacy-pid";
+    try {
+      writeJobFile(repoDir, id, {
+        id,
+        workspaceRoot: repoDir,
+        status: "running",
+        pid: child.pid,
+        pidIdentity: getProcessIdentity(child.pid),
+        createdAt: nowIso(),
+      });
+      const result = spawnSync(
+        process.execPath,
+        [companion, "cancel", "--cwd", repoDir, "--json", id],
+        { encoding: "utf8", env: process.env }
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).status, "cancelled");
+      assert.equal(isProcessAlive(child.pid), false);
+    } finally {
+      stopProcess(child.pid);
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports the locked status when cancel loses the race", async () => {
+    const repoDir = createTempGitRepo();
+    const id = "cancel-stale-status";
+    const marker = path.join(repoDir, "read-marker");
+    const preload = path.join(repoDir, "delay-first-job-read.mjs");
+    writeJobFile(repoDir, id, {
+      id,
+      workspaceRoot: repoDir,
+      status: "running",
+      pid: null,
+      createdAt: nowIso(),
+    });
+    fs.writeFileSync(
+      preload,
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        "const delayMs = Number(process.env.CANCEL_READ_DELAY_MS || 0);",
+        "const marker = process.env.CANCEL_READ_MARKER;",
+        "const orig = fs.readFileSync;",
+        "let reads = 0;",
+        "fs.readFileSync = function (filePath, ...rest) {",
+        "  const data = orig.call(fs, filePath, ...rest);",
+        "  if (",
+        "    delayMs > 0 &&",
+        "    typeof filePath === \"string\" &&",
+        "    filePath.includes(`${path.sep}jobs${path.sep}`) &&",
+        "    filePath.endsWith(\".json\")",
+        "  ) {",
+        "    reads += 1;",
+        "    if (reads === 1 && marker) {",
+        "      fs.writeFileSync(marker, \"1\");",
+        "      const end = Date.now() + delayMs;",
+        "      while (Date.now() < end) {}",
+        "    }",
+        "  }",
+        "  return data;",
+        "};",
+        "",
+      ].join("\n")
+    );
+    let stdout = "";
+    let stderr = "";
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        pathToFileURL(preload).href,
+        companion,
+        "cancel",
+        "--cwd",
+        repoDir,
+        "--json",
+        id,
+      ],
+      {
+        env: {
+          ...process.env,
+          CANCEL_READ_DELAY_MS: "400",
+          CANCEL_READ_MARKER: marker,
+        },
+      }
+    );
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const exitPromise = new Promise((resolve) => child.on("close", resolve));
+    try {
+      const deadline = Date.now() + 5000;
+      while (!fs.existsSync(marker)) {
+        if (Date.now() > deadline) {
+          throw new Error(`cancel did not read the job: ${stderr}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      writeJobFile(repoDir, id, {
+        id,
+        workspaceRoot: repoDir,
+        status: "completed",
+        pid: null,
+        createdAt: nowIso(),
+      });
+      assert.equal(await exitPromise, 0, stderr);
+      assert.equal(JSON.parse(stdout).status, "completed");
+    } finally {
+      child.kill();
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 });

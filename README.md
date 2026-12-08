@@ -266,7 +266,7 @@ All review and rescue commands support `--background`. Background jobs are track
    The nudge is intentionally just a pointer. The actual stored result still opens through `$cc:result`.
 4. **Unread-result fallback** — when you submit your next prompt after a finished unread job, Codex can remind you that a result is waiting and point you to `$cc:status` / `$cc:result`.
 5. **Session ownership** — jobs stay attached to the user-facing parent Codex session even when a built-in rescue/review child does the actual work, so plain `$cc:status`, `$cc:result`, and resume-candidate detection still follow the parent thread.
-6. **Cleanup on exit** — when your Codex session ends, any still-running detached jobs are terminated via PID identity validation, and stale reserved job markers are cleaned up over time.
+6. **Cleanup on exit** — when your Codex session ends, detached jobs keep running. Session end only reaps jobs whose owner is already dead, and stale reserved job markers are cleaned up over time.
 
 **Typical background flow:**
 
@@ -293,7 +293,7 @@ The review gate is an **optional turn-end hook**. When enabled, Codex runs a Cla
 **Caveats:**
 
 - **Disabled by default.** Enable with `$cc:setup --enable-review-gate`.
-- **Uses your Claude Code defaults.** The gate does not pass `--model` or `--effort`; set your preferred default in Claude Code if you want the gate to use a specific model or effort level.
+- **Uses the launch environment.** The gate passes `--model` and `--effort` from `CC_PLUGIN_CODEX_DEFAULT_MODEL` and `CC_PLUGIN_CODEX_DEFAULT_EFFORT` when those variables are set on the Codex process. With neither set, it adds neither flag.
 - **Token cost.** Every edit-producing turn can trigger a Claude invocation. This can drain usage limits quickly in active coding sessions.
 - **15-minute timeout.** The gate has a hard timeout. If Claude doesn't respond, the turn remains blocked and the error points you to a manual review.
 - **Skip-on-no-edits.** The gate computes a working-tree fingerprint baseline and skips review when the last Codex turn made no net edits.
@@ -316,7 +316,7 @@ The review gate is an **optional turn-end hook**. When enabled, Codex runs a Cla
 
 - **Smart review gate** — fingerprints the working tree and skips turn-end review when the last Codex turn made no net edits, avoiding unnecessary token spend.
 - **Nested-session awareness** — suppresses turn-end review and unread-result prompts in child runs, keeping interactive hooks attached to the user-facing thread only.
-- **Tracked job ownership** — background jobs track unread/viewed state and session ownership, with safe PID-validated cleanup on session exit.
+- **Tracked job ownership** — background jobs track unread/viewed state and session ownership. Session end reaps an owner that is already dead and does not kill a live detached job.
 - **Built-in background notify** — rescue and review flows can now wake the parent thread and point directly to `$cc:result <job-id>` instead of relying only on later polling.
 - **Unread-result nudges** — completed background jobs are still surfaced in your next prompt as a reliable fallback.
 - **Idempotent installer** — installs through Codex's marketplace/cache path and enables native hook feature gates. Safe to re-run for updates.
@@ -425,7 +425,7 @@ $cc:review --scope working-tree
 Disable it: `$cc:setup --disable-review-gate`. The gate can fire after every edit-producing turn, which adds up.
 
 **Background jobs not cleaned up**
-Jobs are terminated when the Codex session that owns them exits. If a session crashes without cleanup, use `$cc:status` and `$cc:cancel <job-id>` to clean up any leftovers.
+Session end does not terminate live jobs. Detached jobs keep running. `$cc:status` reaps a job whose owner is already dead, and `$cc:cancel <job-id>` stops one that is still running.
 
 ## License
 

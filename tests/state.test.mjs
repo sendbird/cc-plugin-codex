@@ -39,6 +39,7 @@ import {
   clearCurrentSession,
   cleanupOldJobs,
   reapStaleJobs,
+  recordJobOwner,
   appendStopReviewHistory,
   resolveJobLogFile,
   nowIso,
@@ -1163,5 +1164,127 @@ describe("reapStaleJobs", () => {
     assert.ok(found);
     assert.equal(found.status, "failed");
     assert.ok(found.errorMessage.includes("Auto-reaped"));
+  });
+
+  it("does not reap a live owner whose claude pid has exited", () => {
+    const id = "test-reap-owner-alive";
+    writeJobFile(PROJECT_CWD, id, {
+      id,
+      status: "running",
+      pid: 99999999,
+      pidIdentity: "dead-claude",
+      ownerPid: process.pid,
+      createdAt: nowIso(),
+    });
+    backdateJob(id, staleTimestamp());
+
+    const result = reapStaleJobs(PROJECT_CWD, [readJobFile(PROJECT_CWD, id)]);
+    assert.equal(result[0].status, "running");
+    assert.equal(result[0].ownerPid, process.pid);
+  });
+
+  it("reaps a queued legacy pid when that process is dead", () => {
+    const id = "test-reap-queued-dead";
+    writeJobFile(PROJECT_CWD, id, {
+      id,
+      status: "queued",
+      pid: 99999999,
+      pidIdentity: "dead",
+      createdAt: nowIso(),
+    });
+    backdateJob(id, staleTimestamp());
+
+    const result = reapStaleJobs(PROJECT_CWD, [readJobFile(PROJECT_CWD, id)]);
+    assert.equal(result[0].status, "failed");
+    assert.match(result[0].errorMessage, /Auto-reaped/);
+  });
+
+  it("keeps a fresh queued job that has no owner yet", () => {
+    const id = "test-reap-queued-fresh";
+    writeJobFile(PROJECT_CWD, id, {
+      id,
+      status: "queued",
+      pid: null,
+      createdAt: nowIso(),
+    });
+
+    const result = reapStaleJobs(PROJECT_CWD, [readJobFile(PROJECT_CWD, id)]);
+    assert.equal(result[0].status, "queued");
+  });
+
+  it("reaps an ownerless queued job after the startup window", () => {
+    const id = "test-reap-queued-ownerless";
+    writeJobFile(PROJECT_CWD, id, {
+      id,
+      status: "queued",
+      pid: null,
+      createdAt: nowIso(),
+    });
+    backdateJob(id, new Date(Date.now() - 60_000).toISOString());
+
+    const result = reapStaleJobs(PROJECT_CWD, [readJobFile(PROJECT_CWD, id)]);
+    assert.equal(result[0].status, "failed");
+    assert.match(result[0].errorMessage, /no live owner/);
+  });
+});
+
+describe("recordJobOwner", () => {
+  it("does not overwrite a claude pid or a terminal job", () => {
+    const repoDir = createTempGitRepo();
+    const id = "test-record-owner";
+    try {
+      writeJobFile(repoDir, id, {
+        id,
+        status: "running",
+        pid: 22222,
+        pidIdentity: "claude-id",
+        createdAt: nowIso(),
+      });
+      recordJobOwner(repoDir, id, 11111, "worker-id");
+      const owned = readJobFile(repoDir, id);
+      assert.equal(owned.pid, 22222);
+      assert.equal(owned.pidIdentity, "claude-id");
+      assert.equal(owned.ownerPid, 11111);
+      assert.equal(owned.ownerPidIdentity, "worker-id");
+
+      recordJobOwner(repoDir, id, 33333, "other");
+      assert.equal(readJobFile(repoDir, id).ownerPid, 11111);
+
+      transitionJob(repoDir, id, ["running"], "cancelled", {});
+      recordJobOwner(repoDir, id, 44444, "late");
+      const terminal = readJobFile(repoDir, id);
+      assert.equal(terminal.status, "cancelled");
+      assert.equal(terminal.ownerPid, 11111);
+      assert.equal(terminal.pid, 22222);
+    } finally {
+      fs.rmSync(resolveStateDir(repoDir), { recursive: true, force: true });
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("recoverStaleLock", () => {
+  it("does not steal a live lock whose identity is null", () => {
+    const repoDir = createTempGitRepo();
+    const id = "test-lock-null-identity";
+    const lockFile = `${resolveJobFile(repoDir, id)}.lock`;
+    try {
+      writeJobFile(repoDir, id, {
+        id,
+        status: "running",
+        createdAt: nowIso(),
+      });
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: process.pid, identity: null, timestamp: Date.now() })
+      );
+      assert.throws(() => patchJob(repoDir, id, { phase: "stolen" }));
+      assert.notEqual(readJobFile(repoDir, id).phase, "stolen");
+      assert.equal(fs.existsSync(lockFile), true);
+    } finally {
+      try { fs.unlinkSync(lockFile); } catch {}
+      fs.rmSync(resolveStateDir(repoDir), { recursive: true, force: true });
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 });

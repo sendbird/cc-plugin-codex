@@ -87,6 +87,7 @@ import {
   getCurrentSessionMarker,
   listJobs,
   patchJob,
+  recordJobOwner,
   JOB_RESERVATION_SUFFIX,
   resolveJobsDir,
   resolveJobLogFile,
@@ -825,7 +826,7 @@ async function executeReviewRun(request) {
     let result;
     const sandboxSettingsFile = createSandboxSettings("read-only");
     try {
-      const isolation = createReviewIsolation(request.cwd, target, { label: "review" });
+      const isolation = createReviewIsolation(context.repoRoot, target, { label: "review" });
       try {
         const mcpConfigFile = createReviewMcpConfig(isolation.gitRoot);
         try {
@@ -1243,6 +1244,15 @@ function spawnDetachedWorker(cwd, command, jobId, logFile) {
   }
 }
 
+function recordDetachedOwner(job, child) {
+  if (child.pid == null) return;
+  let ownerPidIdentity = null;
+  try {
+    ownerPidIdentity = getProcessIdentity(child.pid);
+  } catch {}
+  recordJobOwner(job.workspaceRoot, job.id, child.pid, ownerPidIdentity);
+}
+
 function enqueueBackgroundReview(cwd, job, request) {
   const { logFile } = createTrackedProgress(job);
   appendLogLine(logFile, "Queued for background execution.");
@@ -1258,16 +1268,7 @@ function enqueueBackgroundReview(cwd, job, request) {
   writeJobFile(job.workspaceRoot, job.id, queuedRecord);
 
   const child = spawnDetachedWorker(cwd, "review-worker", job.id, logFile);
-  if (child.pid != null) {
-    let pidIdentity = null;
-    try {
-      pidIdentity = getProcessIdentity(child.pid);
-    } catch {}
-    patchJob(job.workspaceRoot, job.id, {
-      pid: child.pid,
-      pidIdentity,
-    });
-  }
+  recordDetachedOwner(job, child);
 
   return {
     payload: {
@@ -1450,16 +1451,7 @@ function enqueueBackgroundTask(cwd, job, request) {
   writeJobFile(job.workspaceRoot, job.id, queuedRecord);
 
   const child = spawnDetachedWorker(cwd, "task-worker", job.id, logFile);
-  if (child.pid != null) {
-    let pidIdentity = null;
-    try {
-      pidIdentity = getProcessIdentity(child.pid);
-    } catch {}
-    patchJob(job.workspaceRoot, job.id, {
-      pid: child.pid,
-      pidIdentity,
-    });
-  }
+  recordDetachedOwner(job, child);
 
   return {
     payload: {
@@ -2070,9 +2062,8 @@ async function handleCancel(argv) {
   const cwd = resolveCommandCwd(options);
   const reference = positionals[0] ?? "";
   const { workspaceRoot, job } = resolveCancelableJob(cwd, reference);
-  const existing = readStoredJob(workspaceRoot, job.id) ?? {};
 
-  // CAS: running/queued → cancelling
+  // CAS first, then read the kill target from the locked record.
   const transition = transitionJob(
     workspaceRoot,
     job.id,
@@ -2080,17 +2071,26 @@ async function handleCancel(argv) {
     "cancelling"
   );
   if (!transition.transitioned) {
+    const status = transition.previousStatus;
     outputCommandResult(
-      { jobId: job.id, status: job.status },
-      `Job ${job.id} is already ${job.status}.\n`,
+      { jobId: job.id, status },
+      `Job ${job.id} is already ${status}.\n`,
       options.json
     );
     return;
   }
 
-  // Cancel via process group kill with PID identity verification
-  const pid = existing.pid ?? job.pid;
-  const pidIdentity = existing.pidIdentity ?? null;
+  // pid is the claude group. With no claude yet, the owner is the kill target.
+  // Jobs from before ownerPid stored that process in pid.
+  const current = transition.job;
+  const claudePid = Number.isFinite(current.pid) && current.pid > 0 ? current.pid : null;
+  const ownerPid = Number.isFinite(current.ownerPid) && current.ownerPid > 0
+    ? current.ownerPid
+    : null;
+  const pid = claudePid ?? ownerPid;
+  const pidIdentity = claudePid != null
+    ? (current.pidIdentity ?? null)
+    : (current.ownerPidIdentity ?? null);
   /** @type {{ cancelled: boolean, note?: string }} */
   let cancelResult = { cancelled: true, note: "No PID to cancel" };
   const jobLogFile = resolveJobLogFile(workspaceRoot, job.id);
@@ -2123,6 +2123,8 @@ async function handleCancel(argv) {
       errorMessage: "Cancelled by user.",
       pid: null,
       pidIdentity: null,
+      ownerPid: null,
+      ownerPidIdentity: null,
     });
   } else {
     // cancel_failed: PRESERVE PID/PGID for manual cleanup

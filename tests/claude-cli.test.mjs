@@ -465,6 +465,41 @@ describe("cancelClaudeProcess", () => {
       note: "taskkill access denied",
     });
   });
+
+  it("does not treat EPERM as a dead process group", async () => {
+    const denied = Object.assign(new Error("denied"), { code: "EPERM" });
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      validateProcessIdentityImpl: () => true,
+      killImpl: () => {
+        throw denied;
+      },
+    });
+    assert.deepEqual(result, {
+      cancelled: false,
+      note: "Operation not permitted",
+    });
+  });
+
+  it("falls back to a direct kill when the process group signal is denied", async () => {
+    const calls = [];
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      validateProcessIdentityImpl: () => true,
+      killImpl: (pid, signal) => {
+        calls.push([pid, signal]);
+        if (pid < 0) {
+          throw Object.assign(new Error("denied"), { code: "EPERM" });
+        }
+        if (signal === 0) {
+          throw Object.assign(new Error("gone"), { code: "ESRCH" });
+        }
+      },
+    });
+    assert.equal(result.cancelled, true);
+    assert.deepEqual(calls[0], [-12345, "SIGTERM"]);
+    assert.deepEqual(calls[1], [12345, "SIGTERM"]);
+  });
 });
 
 // ===========================================================================

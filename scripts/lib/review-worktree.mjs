@@ -16,6 +16,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { resolvePluginRuntimeRoot } from "./codex-paths.mjs";
+import { tryRepoRoot } from "./git.mjs";
 
 const WORKTREE_DIR_NAME = "review-worktrees";
 
@@ -143,11 +144,27 @@ function cleanupWorktreeDir(worktreePath) {
  * treat as the working directory. Callers choose `--setting-sources` with
  * `settingSourcesForRun`.
  */
+function workingTreeGitRoot(start) {
+  let top = null;
+  try {
+    top = tryRepoRoot(start);
+  } catch {
+    return start;
+  }
+  if (!top) return start;
+  try {
+    if (fs.realpathSync(start) === fs.realpathSync(top)) return start;
+  } catch {
+    return top;
+  }
+  return top;
+}
+
 export function createReviewIsolation(repoRoot, target, { label = "review" } = {}) {
   if (target?.mode === "working-tree") {
     return {
       cwd: repoRoot,
-      gitRoot: repoRoot,
+      gitRoot: workingTreeGitRoot(repoRoot),
       cleanup: () => {},
       isolated: false,
     };

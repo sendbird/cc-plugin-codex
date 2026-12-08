@@ -248,8 +248,30 @@ export function isProcessAlive(pid, options = {}) {
   const killImpl = options.killImpl ?? process.kill.bind(process);
   try {
     killImpl(pid, 0);
-    return true;
   } catch (error) {
     return error?.code === "EPERM";
   }
+  // kill(pid, 0) succeeds for a zombie until its parent reaps it. Cancel runs
+  // in another process, so that parent can stay blocked and the zombie must
+  // count as dead. A custom killImpl has no process to stat.
+  if (options.killImpl) return true;
+  return !isZombieProcess(pid, options);
+}
+
+function isZombieProcess(pid, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform === "win32") return false;
+  if (platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const closeParen = stat.lastIndexOf(")");
+      if (closeParen < 0) return false;
+      return stat.slice(closeParen + 2).trimStart().startsWith("Z");
+    } catch {
+      return false;
+    }
+  }
+  const result = runCommand("ps", ["-o", "stat=", "-p", String(pid)], options);
+  if (result.error || result.status !== 0) return false;
+  return result.stdout.trim().startsWith("Z");
 }

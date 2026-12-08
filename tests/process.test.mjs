@@ -406,6 +406,29 @@ describe("isProcessAlive", () => {
       false,
     );
   });
+
+  it("treats an unreaped zombie as dead", { skip: process.platform === "win32" }, () => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+      detached: true,
+      stdio: "ignore",
+    });
+    const pid = child.pid;
+    try {
+      process.kill(pid, "SIGKILL");
+      const deadline = Date.now() + 2000;
+      let dead = false;
+      while (Date.now() < deadline) {
+        if (!isProcessAlive(pid)) {
+          dead = true;
+          break;
+        }
+      }
+      assert.equal(dead, true);
+    } finally {
+      try { process.kill(pid, "SIGKILL"); } catch {}
+      child.unref();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
