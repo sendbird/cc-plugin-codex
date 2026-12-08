@@ -12,6 +12,8 @@ const CLIENT_INFO = {
   version: "1.0.0",
 };
 const DEFAULT_TIMEOUT_MS = 15000;
+const APP_SERVER_REAP_GRACE_MS = 2000;
+const APP_SERVER_REAP_KILL_WAIT_MS = 500;
 const APP_SERVER_TIMEOUT_CODE = "ETIMEDOUT";
 const APP_SERVER_EXIT_CODE = "APP_SERVER_EXIT";
 const UNAVAILABLE_CODES = new Set([
@@ -136,14 +138,66 @@ export async function callCodexAppServer({
         return;
       }
       settled = true;
-      cleanup();
-      // cleanup only signals the child. Wait until it is reaped so a caller
-      // that returns immediately does not leave a zombie.
-      if (child.exitCode != null || child.signalCode != null || child.pid == null) {
+
+      let delivered = false;
+      let killTimer = null;
+      let giveUpTimer = null;
+
+      function clearReapTimers() {
+        if (killTimer) {
+          clearTimeout(killTimer);
+          killTimer = null;
+        }
+        if (giveUpTimer) {
+          clearTimeout(giveUpTimer);
+          giveUpTimer = null;
+        }
+      }
+
+      function deliver() {
+        if (delivered) {
+          return;
+        }
+        delivered = true;
+        clearReapTimers();
         handler(value);
+      }
+
+      function alreadyGone() {
+        return child.exitCode != null || child.signalCode != null || child.pid == null;
+      }
+
+      // Register before SIGTERM. A child that exits between the signal and
+      // once("exit") would otherwise leave this call waiting forever.
+      const onExit = () => deliver();
+      child.once("exit", onExit);
+      if (alreadyGone()) {
+        child.removeListener("exit", onExit);
+        cleanup();
+        deliver();
         return;
       }
-      child.once("exit", () => handler(value));
+
+      killTimer = setTimeout(() => {
+        killTimer = null;
+        if (delivered) {
+          return;
+        }
+        if (!alreadyGone()) {
+          try {
+            // SIGKILL cannot be caught. On Windows this terminates too.
+            child.kill("SIGKILL");
+          } catch {
+            // Exited between the check and the signal.
+          }
+        }
+        giveUpTimer = setTimeout(() => {
+          giveUpTimer = null;
+          deliver();
+        }, APP_SERVER_REAP_KILL_WAIT_MS);
+      }, APP_SERVER_REAP_GRACE_MS);
+
+      cleanup();
     }
 
     function writeMessage(message) {
