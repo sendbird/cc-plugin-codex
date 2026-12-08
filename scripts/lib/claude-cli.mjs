@@ -940,14 +940,14 @@ export async function runClaudeTurn(cwd, prompt, options = {}) {
     }
 
     let pidIdentity = null;
-    try {
-      pidIdentity = getProcessIdentity(proc.pid);
-    } catch {
-      // Best-effort — may fail on some platforms
-    }
-
-    // Notify caller of child PID at spawn time (before execution completes)
+    // Identity is only stored from onSpawn. Skip the ps/powershell probe when
+    // the caller does not record it.
     if (options.onSpawn) {
+      try {
+        pidIdentity = getProcessIdentity(proc.pid);
+      } catch {
+        // Best-effort — may fail on some platforms
+      }
       options.onSpawn({ pid: proc.pid, pidIdentity });
     }
 
