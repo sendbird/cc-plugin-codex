@@ -9,6 +9,8 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { createChildEnv } from "./support/child-env.mjs";
+
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // Tests run Codex under a throwaway HOME. Without the preload, Codex's
@@ -26,4 +28,28 @@ test("every node --test script preloads the no-system-git guard", () => {
 test("the test process ignores system git config and never prompts", () => {
   assert.equal(process.env.GIT_CONFIG_NOSYSTEM, "1");
   assert.equal(process.env.GIT_TERMINAL_PROMPT, "0");
+});
+
+test("spawned test children keep an allowlist and drop host Claude markers", () => {
+  const previous = {
+    CLAUDECODE: process.env.CLAUDECODE,
+    CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT,
+  };
+  process.env.CLAUDECODE = "1";
+  process.env.CLAUDE_CODE_ENTRYPOINT = "cli";
+  try {
+    const env = createChildEnv({ HOME: "/tmp/child-home" });
+    assert.equal(env.CLAUDECODE, undefined);
+    assert.equal(env.CLAUDE_CODE_ENTRYPOINT, undefined);
+    assert.equal(env.HOME, "/tmp/child-home");
+    assert.equal(env.GIT_CONFIG_NOSYSTEM, "1");
+    assert.equal(env.GIT_TERMINAL_PROMPT, "0");
+    assert.equal(env.PATH, process.env.PATH);
+    if (process.env.TMPDIR) assert.equal(env.TMPDIR, process.env.TMPDIR);
+  } finally {
+    if (previous.CLAUDECODE === undefined) delete process.env.CLAUDECODE;
+    else process.env.CLAUDECODE = previous.CLAUDECODE;
+    if (previous.CLAUDE_CODE_ENTRYPOINT === undefined) delete process.env.CLAUDE_CODE_ENTRYPOINT;
+    else process.env.CLAUDE_CODE_ENTRYPOINT = previous.CLAUDE_CODE_ENTRYPOINT;
+  }
 });
