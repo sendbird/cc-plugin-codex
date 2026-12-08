@@ -157,6 +157,132 @@ test("a single oversized turn is truncated and older turns count as omitted", ()
   assert.ok(handoff.markdown.length <= 800);
 });
 
+function referenceCompose(thread, omitted, body, truncated) {
+  const lines = [
+    "# Codex thread handoff",
+    "",
+    `- Thread: ${thread.id || "unknown"}`,
+    `- Directory: ${thread.cwd || "unknown"}`,
+    `- Branch: ${thread.gitInfo?.branch || "unknown"}`,
+    `- Omitted earlier turns: ${omitted}`,
+  ];
+  if (truncated) {
+    lines.push("- The latest turn was truncated to fit the handoff cap.");
+  }
+  lines.push("");
+  if (body) lines.push(body.trimEnd(), "");
+  lines.push(HANDOFF_ACK, "");
+  return lines.join("\n");
+}
+
+function referenceFitLatest(thread, omitted, body, maxChars) {
+  const whole = referenceCompose(thread, omitted, body, false);
+  if (whole.length <= maxChars) return { markdown: whole, truncated: false };
+  let low = 0;
+  let high = body.length;
+  let best = referenceCompose(thread, omitted, "[truncated]", true);
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = referenceCompose(
+      thread,
+      omitted,
+      `${body.slice(0, mid).trimEnd()}\n[truncated]`,
+      true
+    );
+    if (candidate.length <= maxChars) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  if (best.length > maxChars) {
+    best = referenceCompose(thread, omitted, "", true);
+  }
+  return { markdown: best, truncated: true };
+}
+
+// The previous selector rejoined every suffix. Kept here as the output oracle.
+function referenceHandoff(thread, maxChars) {
+  const rendered = thread.turns.map((turn) => {
+    const text = String(turn.items?.[0]?.text ?? "").trim();
+    return text ? `Agent: ${text}` : "";
+  });
+  const indexes = [];
+  for (let i = 0; i < rendered.length; i += 1) {
+    if (rendered[i]) indexes.push(i);
+  }
+  for (let drop = 0; drop < indexes.length; drop += 1) {
+    const kept = indexes.slice(drop);
+    const body = kept.map((index) => rendered[index]).join("\n\n");
+    if (kept.length === 1) {
+      return { ...referenceFitLatest(thread, drop, body, maxChars), omittedTurns: drop };
+    }
+    const markdown = referenceCompose(thread, drop, body, false);
+    if (markdown.length <= maxChars) {
+      return { markdown, omittedTurns: drop, truncated: false };
+    }
+  }
+  return {
+    markdown: referenceCompose(thread, 0, "", false),
+    omittedTurns: 0,
+    truncated: false,
+  };
+}
+
+function agentThread(count, size) {
+  return {
+    id: "t",
+    cwd: "/repo",
+    gitInfo: { branch: "main" },
+    turns: Array.from({ length: count }, (_, i) => ({
+      id: `turn-${i}`,
+      items: [{ type: "agentMessage", id: `a-${i}`, text: `turn ${i} ${"z".repeat(size)}` }],
+    })),
+  };
+}
+
+test("one-pass handoff matches the suffix recount on a small thread", () => {
+  for (const [count, size, maxChars] of [
+    [30, 200, 2500],
+    [8, 40, 100_000],
+    [5, 10, 50],
+    [4, 180, 900],
+  ]) {
+    const thread = agentThread(count, size);
+    assert.deepEqual(
+      buildHandoff({ thread }, { maxChars }),
+      referenceHandoff(thread, maxChars)
+    );
+  }
+});
+
+test("a long thread keeps the newest suffix without rejoining every drop", () => {
+  const thread = agentThread(2000, 2000);
+  const started = Date.now();
+  const handoff = buildHandoff({ thread });
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 2000, `handoff took ${elapsed}ms`);
+  assert.ok(handoff.omittedTurns > 1900);
+  assert.ok(handoff.markdown.length <= 48_000);
+  assert.match(handoff.markdown, /Agent: turn 1999 /);
+  assert.doesNotMatch(handoff.markdown, /Agent: turn 0 /);
+  assert.equal(handoff.truncated, false);
+  assert.equal(
+    handoff.markdown,
+    referenceHandoff(
+      {
+        ...thread,
+        turns: thread.turns.slice(handoff.omittedTurns),
+      },
+      48_000
+    ).markdown.replace(
+      "Omitted earlier turns: 0",
+      `Omitted earlier turns: ${handoff.omittedTurns}`
+    )
+  );
+});
+
 test("handoff files stay under the plugin data transfers directory", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cc-transfer-"));
   try {

@@ -125,6 +125,11 @@ function fitLatest(thread, omitted, body, maxChars) {
   return { markdown: best, truncated: true };
 }
 
+// compose() inserts a non-empty body as "\n" + body + "\n" before the ack.
+function markdownLength(thread, omitted, bodyLength) {
+  return compose(thread, omitted, "", false).length + bodyLength + 2;
+}
+
 /**
  * Render a thread/read result as a markdown handoff.
  * Keeps the newest turns that fit. Tool calls are one line; payloads are dropped.
@@ -133,28 +138,36 @@ function fitLatest(thread, omitted, body, maxChars) {
 export function buildHandoff(readResult, options = {}) {
   const maxChars = options.maxChars ?? MAX_HANDOFF_CHARS;
   const thread = readResult?.thread ?? {};
-  const rendered = (Array.isArray(thread.turns) ? thread.turns : []).map(renderTurn);
-  const indexes = [];
-  for (let i = 0; i < rendered.length; i += 1) {
-    if (rendered[i]) indexes.push(i);
+  const rendered = (Array.isArray(thread.turns) ? thread.turns : [])
+    .map(renderTurn)
+    .filter(Boolean);
+
+  if (rendered.length === 0) {
+    return {
+      markdown: compose(thread, 0, "", false),
+      omittedTurns: 0,
+      truncated: false,
+    };
   }
 
-  for (let drop = 0; drop < indexes.length; drop += 1) {
-    const kept = indexes.slice(drop);
-    const body = kept.map((index) => rendered[index]).join("\n\n");
-    if (kept.length === 1) {
-      const fitted = fitLatest(thread, drop, body, maxChars);
-      return { ...fitted, omittedTurns: drop };
-    }
-    const markdown = compose(thread, drop, body, false);
-    if (markdown.length <= maxChars) {
-      return { markdown, omittedTurns: drop, truncated: false };
-    }
+  // Newest suffix whose header-plus-body still fits. One length check per added turn.
+  let start = rendered.length - 1;
+  let bodyLength = rendered[start].length;
+  for (let i = start - 1; i >= 0; i -= 1) {
+    const nextLength = rendered[i].length + 2 + bodyLength;
+    if (markdownLength(thread, i, nextLength) > maxChars) break;
+    start = i;
+    bodyLength = nextLength;
   }
 
+  const body = rendered.slice(start).join("\n\n");
+  if (start === rendered.length - 1) {
+    const fitted = fitLatest(thread, start, body, maxChars);
+    return { ...fitted, omittedTurns: start };
+  }
   return {
-    markdown: compose(thread, 0, "", false),
-    omittedTurns: 0,
+    markdown: compose(thread, start, body, false),
+    omittedTurns: start,
     truncated: false,
   };
 }
