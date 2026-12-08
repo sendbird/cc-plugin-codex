@@ -80,7 +80,7 @@ async function readStdin() {
 
 async function main() {
   if (args[0] === "--version") {
-    process.stdout.write("2.1.90 (Claude Code)\\n");
+    process.stdout.write("2.1.281 (Claude Code)\\n");
     return;
   }
 
@@ -558,12 +558,12 @@ function chooseShellTool(body) {
   throw new Error(`No supported shell tool found. Saw: ${toolNames.join(", ")}`);
 }
 
-function buildShellArgs(toolName, command, cwd = PROJECT_ROOT) {
+function buildShellArgs(toolName, command, cwd = PROJECT_ROOT, options = {}) {
   if (toolName === "exec_command") {
     return {
       cmd: command,
       workdir: cwd,
-      yield_time_ms: 15000,
+      yield_time_ms: options.yieldTimeMs ?? 15000,
       max_output_tokens: 12000,
     };
   }
@@ -650,6 +650,25 @@ function extractOutputText(body, callId) {
   return extractText(item.output);
 }
 
+function relatedExecOutputs(body, shellCallId) {
+  const input = Array.isArray(body?.input) ? body.input : [];
+  const texts = [];
+  for (const entry of input) {
+    const id = String(entry?.call_id || "");
+    if (id !== shellCallId && !id.startsWith(`${shellCallId}-poll-`)) {
+      continue;
+    }
+    if (entry.type !== "function_call_output" && entry.type !== "custom_tool_call_output") {
+      continue;
+    }
+    const text = extractOutputText({ input: [entry] }, id);
+    if (text) {
+      texts.push(text);
+    }
+  }
+  return texts;
+}
+
 function extractAgentIdFromSpawnOutput(body, callId) {
   const outputText = extractOutputText(body, callId);
   if (!outputText) {
@@ -709,6 +728,7 @@ function startDirectSkillProvider({
   expectedNeedles = [],
   shellCommands,
   cwd = PROJECT_ROOT,
+  yieldTimeMs = null,
 }) {
   const requests = [];
   const errors = [];
@@ -774,7 +794,35 @@ function startDirectSkillProvider({
           }
         }
 
-        if (responseIndex <= shellCommands.length) {
+        const pollShellId = yieldTimeMs == null
+          ? null
+          : shellCommands
+            .map((_, index) => `${shellCallIdPrefix}-${index + 1}`)
+            .find((shellId) => {
+              const latest = relatedExecOutputs(body, shellId).at(-1);
+              return latest && !/Process exited with code/.test(latest);
+            });
+
+        if (pollShellId) {
+          const latest = relatedExecOutputs(body, pollShellId).at(-1);
+          const session = latest.match(/Process running with session ID (\d+)/);
+          if (!session) {
+            throw new Error(`still-running exec has no session id: ${latest.slice(0, 400)}`);
+          }
+          const pollNumber = relatedExecOutputs(body, pollShellId).length;
+          if (pollNumber > 8) {
+            throw new Error("exec session did not exit");
+          }
+          events = [
+            eventCreated(`resp-${pollShellId}-poll-${pollNumber}`),
+            eventFunctionCall(
+              `${pollShellId}-poll-${pollNumber}`,
+              "write_stdin",
+              { session_id: Number(session[1]), chars: "" }
+            ),
+            eventCompleted(`resp-${pollShellId}-poll-${pollNumber}`),
+          ];
+        } else if (responseIndex <= shellCommands.length) {
           if (responseIndex === 2) {
             const launchOutput = extractOutputText(body, `${shellCallIdPrefix}-1`);
             const launchJson = launchOutput?.match(/\{[\s\S]*\}/)?.[0];
@@ -794,20 +842,23 @@ function startDirectSkillProvider({
             capturedJobId ?? "<job-id>"
           );
           const shellTool = chooseShellTool(body);
+          if (yieldTimeMs != null && shellTool !== "exec_command") {
+            throw new Error(`short yield requires exec_command, saw ${shellTool}`);
+          }
           events = [
             eventCreated(`resp-direct-${responseIndex}`),
             eventFunctionCall(
               `${shellCallIdPrefix}-${responseIndex}`,
               shellTool,
-              buildShellArgs(shellTool, shellCommand, cwd)
+              buildShellArgs(shellTool, shellCommand, cwd, { yieldTimeMs })
             ),
             eventCompleted(`resp-direct-${responseIndex}`),
           ];
         } else if (responseIndex === shellCommands.length + 1) {
-          const output = extractOutputText(
-            body,
-            `${shellCallIdPrefix}-${shellCommands.length}`
-          );
+          const shellId = `${shellCallIdPrefix}-${shellCommands.length}`;
+          const output = yieldTimeMs == null
+            ? extractOutputText(body, shellId)
+            : relatedExecOutputs(body, shellId).at(-1);
           assert.ok(
             typeof output === "string" && output.trim(),
             "provider should receive shell output before the final assistant reply"
@@ -1352,6 +1403,75 @@ function readClaudeInvocations(logFile) {
     .map((line) => JSON.parse(line));
 }
 
+function claudeVersionParts(stdout) {
+  const match = String(stdout).match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!match) {
+    return null;
+  }
+  return match.slice(1, 4).map(Number);
+}
+
+function isSupportedClaudeVersion(stdout) {
+  const parts = claudeVersionParts(stdout);
+  if (!parts) {
+    return false;
+  }
+  const [major, minor, patch] = parts;
+  if (major !== 2) {
+    return major > 2;
+  }
+  if (minor !== 1) {
+    return minor > 1;
+  }
+  return patch >= 281;
+}
+
+it("fake Claude reports a supported version", () => {
+  const testEnv = createEnvironment();
+  try {
+    const version = spawnSync(path.join(testEnv.rootDir, "bin", "claude"), ["--version"], {
+      encoding: "utf8",
+    });
+    assert.equal(version.status, 0, version.stderr);
+    assert.equal(
+      isSupportedClaudeVersion(version.stdout),
+      true,
+      `fake Claude should report >= 2.1.281, saw ${JSON.stringify(version.stdout)}`
+    );
+  } finally {
+    cleanupEnvironment(testEnv);
+  }
+});
+
+function unifiedExecCalls(requests) {
+  const calls = new Map();
+  for (const request of requests) {
+    const input = request.body?.input;
+    if (!Array.isArray(input)) {
+      continue;
+    }
+    for (const item of input) {
+      if (
+        item?.type === "function_call" &&
+        (item.name === "exec_command" || item.name === "write_stdin")
+      ) {
+        const args = typeof item.arguments === "string" ? JSON.parse(item.arguments) : item.arguments;
+        const current = calls.get(item.call_id) ?? { callId: item.call_id };
+        current.name = item.name;
+        current.args = args;
+        calls.set(item.call_id, current);
+      }
+      if (
+        (item?.type === "function_call_output" || item?.type === "custom_tool_call_output") &&
+        calls.has(item.call_id)
+      ) {
+        calls.get(item.call_id).output = extractOutputText({ input: [item] }, item.call_id);
+      }
+    }
+  }
+  return [...calls.values()];
+}
+
 describe("Codex rescue-skill E2E", () => {
   it("routes $cc:rescue through the built-in rescue subagent, the companion task runtime, and the fake Claude CLI", async (t) => {
     if (!codexAvailable()) {
@@ -1820,6 +1940,81 @@ describe("Codex rescue-skill E2E", () => {
 });
 
 describe("Codex direct-skill E2E", () => {
+  it("keeps a short exec_command yield on the same session until the command exits", async (t) => {
+    if (!codexAvailable()) {
+      t.skip("codex CLI is not available in this environment");
+      return;
+    }
+
+    const testEnv = createEnvironment();
+    const taskPrompt = "codex-rescue-e2e long-yield delay=3000";
+    const userRequest = "$cc:rescue --wait long running exec";
+    const yieldSentence =
+      "if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits";
+    const provider = startDirectSkillProvider({
+      userRequest,
+      expectedNeedles: [yieldSentence],
+      shellCommands: [
+        `node ${JSON.stringify(COMPANION_SCRIPT)} task --fresh ${JSON.stringify(taskPrompt)}`,
+      ],
+      yieldTimeMs: 1000,
+    });
+    testEnv.providerPort = await provider.listen();
+    writeConfigToml(testEnv, testEnv.providerPort);
+
+    try {
+      const started = Date.now();
+      const execResult = await runCodexExec(testEnv, buildRescuePrompt(userRequest));
+      const elapsedMs = Date.now() - started;
+      assert.equal(
+        execResult.status,
+        0,
+        [
+          "long-running exec failed",
+          `stdout:\n${execResult.stdout}`,
+          `stderr:\n${execResult.stderr}`,
+          `provider errors: ${JSON.stringify(provider.errors, null, 2)}`,
+        ].join("\n\n")
+      );
+
+      const calls = unifiedExecCalls(provider.requests);
+      const execs = calls.filter((call) => call.name === "exec_command");
+      assert.equal(execs.length, 1, JSON.stringify(calls, null, 2));
+      assert.equal(execs[0].args.yield_time_ms, 1000);
+      assert.match(execs[0].output, /Process running with session ID (\d+)/);
+      assert.doesNotMatch(execs[0].output, /Process exited/);
+      const sessionId = Number(execs[0].output.match(/session ID (\d+)/)[1]);
+      const polls = calls.filter((call) => call.name === "write_stdin");
+      assert.ok(polls.length >= 1, "short yield should continue with write_stdin");
+      for (const poll of polls) {
+        assert.equal(poll.args.session_id, sessionId);
+        assert.equal(poll.args.chars, "");
+        assert.equal(poll.args.yield_time_ms, undefined);
+      }
+      assert.match(polls.at(-1).output, /Process exited with code 0/);
+      assert.match(polls.at(-1).output, new RegExp(`completed:${taskPrompt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.ok(elapsedMs >= 2500, `command returned in ${elapsedMs}ms`);
+
+      const schemaRequest = provider.requests.find((request) => findTool(request.body, "exec_command"));
+      const yieldDescription = findTool(schemaRequest.body, "exec_command")
+        ?.tool?.parameters?.properties?.yield_time_ms?.description;
+      assert.match(
+        yieldDescription,
+        /effective range is 250-30000 ms/,
+        `pinned Codex yield_time_ms description should state the effective range, saw ${yieldDescription}`
+      );
+
+      const invocations = readClaudeInvocations(testEnv.claudeLogFile);
+      assert.ok(
+        invocations.some((entry) => entry.prompt === taskPrompt),
+        "fake Claude should see the delayed prompt"
+      );
+    } finally {
+      await provider.close();
+      cleanupEnvironment(testEnv);
+    }
+  });
+
   it("uses the installed plugin review skill without running $cc:setup first", async (t) => {
     if (!codexAvailable()) {
       t.skip("codex CLI is not available in this environment");
