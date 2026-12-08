@@ -711,10 +711,11 @@ export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
       };
     }
 
+    const fields = typeof extra === "function" ? extra(job) : extra;
     const updatedJob = {
       ...job,
       status: next,
-      ...extra,
+      ...fields,
       updatedAt: nowIso(),
     };
     writeAtomic(jobFile, updatedJob);

@@ -13,7 +13,7 @@ import fs from "node:fs";
 import process from "node:process";
 
 import { terminateProcessTree } from "./process.mjs";
-import { nowIso, ensureStateDir, getCurrentSession, patchJob, readJobFile, resolveJobLogFile, writeJobFile, cleanupOldJobs, transitionJob } from "./state.mjs";
+import { nowIso, ensureStateDir, getCurrentSession, patchJob, resolveJobLogFile, writeJobFile, cleanupOldJobs, transitionJob } from "./state.mjs";
 
 export { nowIso };
 
@@ -218,37 +218,62 @@ export function createProgressReporter({ stderr = false, logFile = null, onEvent
   };
 }
 
+const MOVABLE_TO_RUNNING = [
+  "queued",
+  "cancelling",
+  "completed",
+  "failed",
+  "cancelled",
+  "cancel_failed",
+  "unknown",
+];
+
 export async function runTrackedJob(job, runner, options = {}) {
   const logFile = options.logFile ?? job.logFile ?? null;
-  const existing = readJobFile(job.workspaceRoot, job.id);
-  if (!existing) {
+  const running = {
+    startedAt: nowIso(),
+    phase: "starting",
+    pid: job.pid ?? null,
+    pidIdentity: job.pidIdentity ?? null,
+    logFile,
+  };
+  // A missing pid stays null so a later cancel still reads null, not undefined.
+  // A pid already stored on the job wins over the caller's pid.
+  const coalescePid = (existing) => ({
+    ...running,
+    pid: existing.pid ?? running.pid,
+    pidIdentity: existing.pidIdentity ?? running.pidIdentity,
+  });
+
+  let transition;
+  try {
+    transition = transitionJob(
+      job.workspaceRoot,
+      job.id,
+      MOVABLE_TO_RUNNING,
+      "running",
+      coalescePid
+    );
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
     writeJobFile(job.workspaceRoot, job.id, {
       ...job,
       status: "running",
-      startedAt: nowIso(),
-      phase: "starting",
-      pid: job.pid ?? null,
-      pidIdentity: job.pidIdentity ?? null,
-      logFile,
+      ...running,
     });
-  } else if (existing.status !== "running") {
-    const transition = transitionJob(
+    transition = null;
+  }
+  if (transition && !transition.transitioned && transition.previousStatus !== "running") {
+    const retry = transitionJob(
       job.workspaceRoot,
       job.id,
-      [existing.status],
+      [transition.previousStatus],
       "running",
-      {
-        startedAt: nowIso(),
-        phase: "starting",
-        // A missing pid stays null so a later cancel still reads null, not undefined.
-        pid: existing.pid ?? job.pid ?? null,
-        pidIdentity: existing.pidIdentity ?? job.pidIdentity ?? null,
-        logFile,
-      }
+      coalescePid
     );
-    if (!transition.transitioned && transition.previousStatus !== "running") {
+    if (!retry.transitioned && retry.previousStatus !== "running") {
       throw new Error(
-        `Job ${job.id} is ${transition.previousStatus}, so it was not marked running.`
+        `Job ${job.id} is ${retry.previousStatus}, so it was not marked running.`
       );
     }
   }
