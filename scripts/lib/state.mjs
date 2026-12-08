@@ -21,6 +21,7 @@ import {
   LEGACY_PLUGIN_DATA_NAMESPACES,
   resolvePluginDataRoot,
   resolvePluginStateRoot,
+  canonicalPath,
   resolvePluginsDataRoot,
   samePath,
 } from "./codex-paths.mjs";
@@ -80,14 +81,6 @@ function removeIfEmpty(dirPath) {
       fs.rmdirSync(dirPath);
     }
   } catch {}
-}
-
-function canonicalPath(candidate) {
-  try {
-    return fs.realpathSync.native(candidate);
-  } catch {
-    return path.resolve(candidate);
-  }
 }
 
 function mergeDirectory(sourceDir, destinationDir) {
@@ -464,11 +457,13 @@ export function reapStaleJobs(cwd, jobs) {
     if (!REAPABLE_STATUSES.has(job.status) || !job.pid) return job;
     if (isWithinReapGracePeriod(job)) return job;
 
-    // Use pidIdentity if available (PID-reuse safe), otherwise fall back to isProcessAlive
-    const alive = job.pidIdentity
-      ? validateProcessIdentity(job.pid, job.pidIdentity)
-      : isProcessAlive(job.pid);
-    if (alive) return job;
+    // A dead pid (ESRCH) is enough to reap. Identity is checked only while the
+    // pid is alive, so a reused pid is still reaped and a dead one skips `ps`.
+    if (isProcessAlive(job.pid)) {
+      const identityOk = !job.pidIdentity
+        || validateProcessIdentity(job.pid, job.pidIdentity);
+      if (identityOk) return job;
+    }
 
     // Process is dead — transition to failed via CAS
     try {
@@ -493,7 +488,7 @@ export function reapStaleJobs(cwd, jobs) {
 function withJobLock(cwd, jobId, fn) {
   const jobFile = resolveJobFile(cwd, jobId);
   const lockFile = `${jobFile}.lock`;
-  ensureStateDir(cwd);
+  fs.mkdirSync(path.dirname(jobFile), { recursive: true, mode: 0o700 });
   const fd = acquireJobLock(lockFile);
   try {
     return fn(jobFile);
@@ -502,25 +497,29 @@ function withJobLock(cwd, jobId, fn) {
   }
 }
 
+function readJobRecord(jobFile) {
+  try {
+    return JSON.parse(fs.readFileSync(jobFile, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 export function upsertJob(cwd, jobPatch) {
-  return withJobLock(cwd, jobPatch.id, () => {
-    const existing = readJobFile(cwd, jobPatch.id);
+  return withJobLock(cwd, jobPatch.id, (jobFile) => {
+    const existing = readJobRecord(jobFile);
     const timestamp = nowIso();
     const job = existing
       ? { ...existing, ...jobPatch, updatedAt: timestamp }
       : { createdAt: timestamp, updatedAt: timestamp, ...jobPatch };
-    writeJobFile(cwd, job.id, job);
+    writeAtomic(jobFile, job);
     return job;
   });
 }
 
 export function patchJob(cwd, jobId, patch) {
-  const jobFile = resolveJobFile(cwd, jobId);
-  if (!fs.existsSync(jobFile)) {
-    return null;
-  }
-  return withJobLock(cwd, jobId, () => {
-    const existing = readJobFile(cwd, jobId);
+  return withJobLock(cwd, jobId, (jobFile) => {
+    const existing = readJobRecord(jobFile);
     if (!existing) {
       return null;
     }
@@ -530,7 +529,7 @@ export function patchJob(cwd, jobId, patch) {
       id: jobId,
       updatedAt: nowIso(),
     };
-    writeJobFile(cwd, jobId, next);
+    writeAtomic(jobFile, next);
     return next;
   });
 }
@@ -569,21 +568,29 @@ function ownProcessIdentity() {
   return ownProcessIdentityCache;
 }
 
-function recoverStaleLock(lockFile) {
+function recoverStaleLock(lockFile, seenHolders) {
   if (!fs.existsSync(lockFile)) {
+    seenHolders?.clear();
     return;
   }
   try {
     const lockData = JSON.parse(fs.readFileSync(lockFile, "utf8"));
-    const ownerMatch = validateProcessIdentity(lockData.pid, lockData.identity);
+    const holderKey = `${lockData.pid}\0${lockData.identity}`;
+    if (seenHolders?.has(holderKey)) return;
+    const ownerMatch = isProcessAlive(lockData.pid)
+      && validateProcessIdentity(lockData.pid, lockData.identity);
     if (!ownerMatch) {
       fs.unlinkSync(lockFile);
+      seenHolders?.clear();
+      return;
     }
+    seenHolders?.add(holderKey);
   } catch {
     try {
       const age = Date.now() - fs.statSync(lockFile).mtimeMs;
       if (Number.isFinite(age) && age < LOCK_WRITE_GRACE_MS) return;
       fs.unlinkSync(lockFile);
+      seenHolders?.clear();
     } catch {}
   }
 }
@@ -596,8 +603,9 @@ function acquireJobLock(lockFile) {
     identity: ownProcessIdentity(),
     timestamp: Date.now(),
   }));
+  const seenHolders = new Set();
   for (let attempt = 0; attempt < CAS_MAX_RETRIES; attempt++) {
-    recoverStaleLock(lockFile);
+    recoverStaleLock(lockFile, seenHolders);
     let fd;
     try {
       fd = fs.openSync(lockFile, "wx", 0o600);
@@ -611,10 +619,7 @@ function acquireJobLock(lockFile) {
       throw err;
     }
     try {
-      let offset = 0;
-      while (offset < payload.length) {
-        offset += fs.writeSync(fd, payload, offset);
-      }
+      fs.writeFileSync(fd, payload);
     } catch (err) {
       try { fs.closeSync(fd); } catch {}
       throw err;
@@ -717,10 +722,11 @@ export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
       };
     }
 
+    const fields = typeof extra === "function" ? extra(job) : extra;
     const updatedJob = {
       ...job,
       status: next,
-      ...extra,
+      ...fields,
       updatedAt: nowIso(),
     };
     writeAtomic(jobFile, updatedJob);

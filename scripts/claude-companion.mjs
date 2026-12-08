@@ -44,9 +44,8 @@ import {
   runClaudeReview,
   runClaudeAdversarialReview,
   cancelClaudeProcess,
-  resolveModel,
   resolveConfiguredEffort,
-  resolveDefaultModel,
+  resolveConfiguredModel,
   SANDBOX_READ_ONLY_TOOLS,
   createSandboxSettings,
   cleanupSandboxSettings,
@@ -55,7 +54,7 @@ import {
   pruneStaleSandboxSettings,
   pruneStaleReviewMcpConfigs,
 } from "./lib/claude-cli.mjs";
-import { resolveProjectSettingsIsolation } from "./lib/project-settings.mjs";
+import { settingSourcesForRun } from "./lib/project-settings.mjs";
 import {
   createReviewIsolation,
   pruneStaleReviewWorktrees,
@@ -64,7 +63,8 @@ import { readStdinIfPiped } from "./lib/fs.mjs";
 import {
   collectReviewContext,
   ensureGitRepository,
-  resolveReviewTarget
+  resolveReviewTarget,
+  tryRepoRoot,
 } from "./lib/git.mjs";
 import { binaryAvailable, getProcessIdentity } from "./lib/process.mjs";
 import {
@@ -681,24 +681,21 @@ async function handleSetup(argv) {
     pluginStateNextStep =
       "Restart Codex so the plugin-data writable roots take effect, then rerun `$cc:setup`.";
   };
-  const recordConfigureFailure = (error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    pluginStateReady = false;
-    pluginStateDetail = `unable to configure plugin data roots: ${message}`;
-    pluginStateNextStep =
-      error?.code === "ENOENT"
-        ? "The Codex executable failed to start. Check that Codex is installed and runnable, then rerun `$cc:setup`."
-        : `Allow ${pluginDataRoots.join(", ")} under ` +
-          "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
-          "restart Codex, then rerun `$cc:setup`.";
-  };
   try {
     writableRootChanged = await ensureCodexWritableRoots(cwd, pluginDataRoots);
   } catch (error) {
     if (isCodexAppServerUnavailable(error)) {
-      pluginRootProbeError = error;
+      pluginRootProbeError = error instanceof Error ? error.message : String(error);
     } else {
-      recordConfigureFailure(error);
+      const message = error instanceof Error ? error.message : String(error);
+      pluginStateReady = false;
+      pluginStateDetail = `unable to configure plugin data roots: ${message}`;
+      pluginStateNextStep =
+        error?.code === "ENOENT"
+          ? "The Codex executable failed to start. Check that Codex is installed and runnable, then rerun `$cc:setup`."
+          : `Allow ${pluginDataRoots.join(", ")} under ` +
+            "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
+            "restart Codex, then rerun `$cc:setup`.";
     }
   }
   if (writableRootChanged) {
@@ -720,9 +717,7 @@ async function handleSetup(argv) {
       if (pluginRootProbeError) {
         pluginStateDetail =
           "plugin data roots app-server check unavailable; direct plugin state access verified: " +
-          (pluginRootProbeError instanceof Error
-            ? pluginRootProbeError.message
-            : String(pluginRootProbeError));
+          pluginRootProbeError;
       }
     } catch (error) {
       recordPluginStateFailure(error);
@@ -783,13 +778,6 @@ function buildAdversarialReviewPrompt(context, focusText) {
   });
 }
 
-function reviewProjectSettings(repoRoot, target, isolation) {
-  if (target?.mode === "working-tree") {
-    return resolveProjectSettingsIsolation(repoRoot);
-  }
-  return { settingSources: isolation.settingSources, note: null };
-}
-
 function withProjectSettingsNote(rendered, note) {
   return note ? `${note}\n\n${rendered}` : rendered;
 }
@@ -833,12 +821,11 @@ async function executeReviewRun(request) {
     // Standard review via Claude CLI — read-only sandbox + ephemeral worktree.
     const context = collectReviewContext(request.cwd, target);
     const prompt = buildReviewPrompt(context);
+    const projectSettings = settingSourcesForRun(context.repoRoot, target.mode);
     let result;
-    let projectSettings = { note: null };
     const sandboxSettingsFile = createSandboxSettings("read-only");
     try {
       const isolation = createReviewIsolation(request.cwd, target, { label: "review" });
-      projectSettings = reviewProjectSettings(request.cwd, target, isolation);
       try {
         const mcpConfigFile = createReviewMcpConfig(isolation.gitRoot);
         try {
@@ -903,14 +890,13 @@ async function executeReviewRun(request) {
   const context = collectReviewContext(request.cwd, target);
   const prompt = buildAdversarialReviewPrompt(context, focusText);
   const schema = readOutputSchema(REVIEW_SCHEMA_PATH);
+  const projectSettings = settingSourcesForRun(context.repoRoot, target.mode);
   let result;
-  let projectSettings = { note: null };
   const sandboxSettingsFile = createSandboxSettings("read-only");
   try {
     const isolation = createReviewIsolation(context.repoRoot, target, {
       label: "adversarial-review",
     });
-    projectSettings = reviewProjectSettings(context.repoRoot, target, isolation);
     try {
       const mcpConfigFile = createReviewMcpConfig(isolation.gitRoot);
       try {
@@ -1028,7 +1014,13 @@ function buildTaskRunMetadata({ prompt, resumeLast = false }) {
 }
 
 async function executeTaskRun(request) {
-  const workspaceRoot = resolveWorkspaceRoot(request.cwd);
+  let repoRoot = null;
+  try {
+    repoRoot = tryRepoRoot(request.cwd);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const workspaceRoot = repoRoot ?? request.cwd;
   ensureClaudeReady(request.cwd);
 
   const taskMetadata = buildTaskRunMetadata({
@@ -1041,7 +1033,7 @@ async function executeTaskRun(request) {
   //   default  → read-only:       read+web tools only, OS sandbox limits writes to /tmp, no network
   // Permission modes: dontAsk enforces allowedTools; bypassPermissions ignores them.
   const sandboxMode = request.write ? "workspace-write" : "read-only";
-  const projectSettings = resolveProjectSettingsIsolation(workspaceRoot);
+  const projectSettings = settingSourcesForRun(repoRoot, "task");
   const sandboxSettingsFile = createSandboxSettings(sandboxMode);
 
   const claudeOptions = {
@@ -1590,8 +1582,7 @@ async function handleReviewCommand(argv, config) {
     Boolean(options.background)
   );
 
-  const requestedModel = resolveModel(options.model);
-  const resolvedModel = resolveDefaultModel(requestedModel);
+  const resolvedModel = resolveConfiguredModel(options.model);
 
   await withReleasedReservation(workspaceRoot, explicitJobId, async () => {
     // Validate inside the reservation guard so failures do not leak markers.
@@ -1692,8 +1683,7 @@ async function handleTask(argv) {
   const cwd = resolveCommandCwd(options);
   const workspaceRoot = resolveCommandWorkspace(options);
 
-  const requestedModel = resolveModel(options.model);
-  const model = resolveDefaultModel(requestedModel);
+  const model = resolveConfiguredModel(options.model);
   const effort = resolveConfiguredEffort(options.effort);
   const prompt = readTaskPrompt(cwd, options, positionals);
   const markViewedOnSuccess = resolveMarkViewedOnSuccess(

@@ -220,16 +220,19 @@ export function createProgressReporter({ stderr = false, logFile = null, onEvent
 
 export async function runTrackedJob(job, runner, options = {}) {
   const logFile = options.logFile ?? job.logFile ?? null;
+  const running = {
+    startedAt: nowIso(),
+    phase: "starting",
+    pid: job.pid ?? null,
+    pidIdentity: job.pidIdentity ?? null,
+    logFile,
+  };
   const existing = readJobFile(job.workspaceRoot, job.id);
   if (!existing) {
     writeJobFile(job.workspaceRoot, job.id, {
       ...job,
       status: "running",
-      startedAt: nowIso(),
-      phase: "starting",
-      pid: job.pid ?? null,
-      pidIdentity: job.pidIdentity ?? null,
-      logFile,
+      ...running,
     });
   } else if (existing.status !== "running") {
     const transition = transitionJob(
@@ -238,12 +241,11 @@ export async function runTrackedJob(job, runner, options = {}) {
       [existing.status],
       "running",
       {
-        startedAt: nowIso(),
-        phase: "starting",
+        ...running,
         // A missing pid stays null so a later cancel still reads null, not undefined.
+        // A pid already stored on the job wins over the caller's pid.
         pid: existing.pid ?? job.pid ?? null,
         pidIdentity: existing.pidIdentity ?? job.pidIdentity ?? null,
-        logFile,
       }
     );
     if (!transition.transitioned && transition.previousStatus !== "running") {

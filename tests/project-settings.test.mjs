@@ -9,7 +9,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { resolveProjectSettingsIsolation } from "../scripts/lib/project-settings.mjs";
+import {
+  resolveProjectSettingsIsolation,
+  settingSourcesForRun,
+} from "../scripts/lib/project-settings.mjs";
 
 const envSnapshot = {};
 let gitConfigGlobal;
@@ -327,6 +330,35 @@ describe("resolveProjectSettingsIsolation", () => {
       else process.env.PATH = previousPath;
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("settingSourcesForRun", () => {
+  it("isolates a branch review without inspecting the checkout", () => {
+    const decision = settingSourcesForRun(null, "branch");
+    assert.equal(decision.settingSources, "user");
+    assert.equal(decision.note, null);
+  });
+
+  it("loads project settings when a task has no repository", () => {
+    const decision = settingSourcesForRun(null, "task");
+    assert.equal(decision.settingSources, undefined);
+    assert.equal(decision.note, null);
+  });
+
+  it("matches the working-tree decision at an already-known root", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "CLAUDE.md", "base\n", "instructions");
+      write(root, "CLAUDE.md", "changed\n");
+      const fromRoot = resolveProjectSettingsIsolation(root);
+      const fromRun = settingSourcesForRun(root, "working-tree");
+      assert.equal(fromRun.settingSources, fromRoot.settingSources);
+      assert.equal(fromRun.note, fromRoot.note);
+      assert.equal(settingSourcesForRun(root, "task").note, fromRoot.note);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });
