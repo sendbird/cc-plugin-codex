@@ -637,5 +637,19 @@ describe("renderCancelReport", () => {
     const output = renderCancelReport({ id: "j1", status: "cancel_failed", pgid: 12345 });
     assert.ok(output.includes("Manual cleanup"));
     assert.ok(output.includes("kill -9 -12345"));
+    assert.ok(!output.includes("Codex sandbox"));
+  });
+
+  it("explains an EPERM cancel failure without dropping the preserved process id", () => {
+    const output = renderCancelReport({
+      id: "j1",
+      status: "cancel_failed",
+      pgid: 12345,
+      note: "Operation not permitted",
+    });
+    assert.ok(output.includes("kill -9 -12345"));
+    assert.ok(output.includes(
+      "The Codex sandbox may block signals to the Claude process; rerun `$cc:cancel` with escalated permissions."
+    ));
   });
 });

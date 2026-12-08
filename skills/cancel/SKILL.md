@@ -10,6 +10,8 @@ Use this skill when the user wants to stop an active Claude Code job in this rep
 Resolve `<plugin-root>` as two directories above this `SKILL.md` file. Always run the companion from that active plugin root:
 `node "<plugin-root>/scripts/claude-companion.mjs" cancel $ARGUMENTS`
 
+Run that companion command with `sandbox_permissions: "require_escalated"` and the justification `Allow the Claude Code companion to stop the Claude Code process it started for this job.` Do not first try the companion command in the default network-disabled sandbox.
+
 Supported arguments: `[job-id]`
 
 Output:

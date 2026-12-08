@@ -453,6 +453,21 @@ test("setup skill repairs native plugin hook feature gates before the final setu
   assert.doesNotMatch(setup, /install-hooks\.mjs/i);
 });
 
+test("cancel skill requires escalation before signaling the Claude process", () => {
+  const cancel = read("skills/cancel/SKILL.md");
+  assert.match(cancel, /`sandbox_permissions: "require_escalated"`/);
+  assert.match(
+    cancel,
+    /Allow the Claude Code companion to stop the Claude Code process it started for this job\./
+  );
+  assert.match(
+    cancel,
+    /Do not first try the companion command in the default network-disabled sandbox/i
+  );
+  assert.doesNotMatch(read("skills/status/SKILL.md"), /require_escalated/);
+  assert.doesNotMatch(read("skills/result/SKILL.md"), /require_escalated/);
+});
+
 test("simple runtime skills resolve the active plugin root from the skill path", () => {
   const status = read("skills/status/SKILL.md");
   const result = read("skills/result/SKILL.md");

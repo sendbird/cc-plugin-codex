@@ -247,6 +247,8 @@ claude --resume <session-id>
 $cc:cancel task-abc123              # cancel a running job
 ```
 
+`$cc:cancel` signals the Claude process for that job. Run the companion command with escalated sandbox permissions, and do not try it first in the default sandbox.
+
 ### `$cc:setup`
 
 ```text
@@ -369,7 +371,7 @@ $cc:setup
 
 ### Update
 
-Re-run the marketplace update/install flow or the `npx` helper — both are idempotent.
+Re-run the marketplace update/install flow or the `npx` helper — both are idempotent. When that marketplace is already configured from the same git source, the helper refreshes it before installing the plugin. A local marketplace source is not refreshed. An update applied by Codex's marketplace UI does not re-trust hooks; `$cc:setup` still does.
 
 ```bash
 npx cc-plugin-codex update
