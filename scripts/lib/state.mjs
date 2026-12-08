@@ -457,11 +457,13 @@ export function reapStaleJobs(cwd, jobs) {
     if (!REAPABLE_STATUSES.has(job.status) || !job.pid) return job;
     if (isWithinReapGracePeriod(job)) return job;
 
-    // Use pidIdentity if available (PID-reuse safe), otherwise fall back to isProcessAlive
-    const alive = job.pidIdentity
-      ? validateProcessIdentity(job.pid, job.pidIdentity)
-      : isProcessAlive(job.pid);
-    if (alive) return job;
+    // A dead pid (ESRCH) is enough to reap. Identity is checked only while the
+    // pid is alive, so a reused pid is still reaped and a dead one skips `ps`.
+    if (isProcessAlive(job.pid)) {
+      const identityOk = !job.pidIdentity
+        || validateProcessIdentity(job.pid, job.pidIdentity);
+      if (identityOk) return job;
+    }
 
     // Process is dead — transition to failed via CAS
     try {
@@ -566,21 +568,29 @@ function ownProcessIdentity() {
   return ownProcessIdentityCache;
 }
 
-function recoverStaleLock(lockFile) {
+function recoverStaleLock(lockFile, seenHolders) {
   if (!fs.existsSync(lockFile)) {
+    seenHolders?.clear();
     return;
   }
   try {
     const lockData = JSON.parse(fs.readFileSync(lockFile, "utf8"));
-    const ownerMatch = validateProcessIdentity(lockData.pid, lockData.identity);
+    const holderKey = `${lockData.pid}\0${lockData.identity}`;
+    if (seenHolders?.has(holderKey)) return;
+    const ownerMatch = isProcessAlive(lockData.pid)
+      && validateProcessIdentity(lockData.pid, lockData.identity);
     if (!ownerMatch) {
       fs.unlinkSync(lockFile);
+      seenHolders?.clear();
+      return;
     }
+    seenHolders?.add(holderKey);
   } catch {
     try {
       const age = Date.now() - fs.statSync(lockFile).mtimeMs;
       if (Number.isFinite(age) && age < LOCK_WRITE_GRACE_MS) return;
       fs.unlinkSync(lockFile);
+      seenHolders?.clear();
     } catch {}
   }
 }
@@ -593,8 +603,9 @@ function acquireJobLock(lockFile) {
     identity: ownProcessIdentity(),
     timestamp: Date.now(),
   }));
+  const seenHolders = new Set();
   for (let attempt = 0; attempt < CAS_MAX_RETRIES; attempt++) {
-    recoverStaleLock(lockFile);
+    recoverStaleLock(lockFile, seenHolders);
     let fd;
     try {
       fd = fs.openSync(lockFile, "wx", 0o600);
