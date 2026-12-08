@@ -7,7 +7,7 @@
  * sites do not set it. This exe reads node-path.txt beside itself and runs
  * claude-stub.mjs with that node, inheriting the stdio pipes.
  *
- * Rebuild: zig cc -target x86_64-windows-gnu -Os -o tests/support/windows-claude-shim.exe tests/support/windows-claude-shim.c
+ * Rebuild: zig cc -target x86_64-windows-gnu -municode -Os -o tests/support/windows-claude-shim.exe tests/support/windows-claude-shim.c
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
