@@ -12,6 +12,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { createChildEnv } from "../support/child-env.mjs";
+import { setConfig } from "../../scripts/lib/state.mjs";
 
 const PROJECT_ROOT = path.resolve(
   fileURLToPath(new URL("../../", import.meta.url))
@@ -2648,8 +2649,36 @@ function pluginStateWorkspaceDirs(testEnv) {
   });
 }
 
+function enableStopReviewGate(testEnv, workspaceDir) {
+  // The child env carries CODEX_HOME. Setting it on this process would race
+  // other tests in the file.
+  const script = `
+import { setConfig } from ${JSON.stringify(path.join(PROJECT_ROOT, "scripts", "lib", "state.mjs"))};
+setConfig(${JSON.stringify(workspaceDir)}, "stopReviewGate", true);
+`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: workspaceDir,
+    env: testEnv.env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+}
+
+function readStopReviewHistory(stateDir) {
+  const filePath = path.join(stateDir, "stop-review-history.jsonl");
+  if (!fs.existsSync(filePath)) {
+    return [];
+  }
+  return fs
+    .readFileSync(filePath, "utf8")
+    .trim()
+    .split(/\n+/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
 describe("native hook dispatch", () => {
-  it("runs the installed plugin's SessionEnd hook and drops the session marker", async (t) => {
+  it("runs SessionEnd, UserPromptSubmit, and Stop for the installed plugin", async (t) => {
     if (!codexAvailable()) {
       t.skip("codex CLI is not available in this environment");
       return;
@@ -2662,6 +2691,10 @@ describe("native hook dispatch", () => {
     fs.mkdirSync(workspaceDir, { recursive: true });
     setupGitWorkspace(workspaceDir);
     installPlugin(testEnv);
+    // UserPromptSubmit writes the turn baseline only while this gate is on.
+    // The committed tree does not change, so Stop records the skip and returns
+    // before it starts a review.
+    enableStopReviewGate(testEnv, workspaceDir);
 
     const provider = startPlainProvider();
     testEnv.providerPort = await provider.listen();
@@ -2669,10 +2702,12 @@ describe("native hook dispatch", () => {
 
     try {
       const trusted = trustPluginHooks(testEnv, workspaceDir);
-      assert.ok(
-        trusted.includes("sessionEnd"),
-        `Codex should discover the plugin SessionEnd hook, saw ${JSON.stringify(trusted)}`
-      );
+      for (const eventName of ["sessionEnd", "userPromptSubmit", "stop"]) {
+        assert.ok(
+          trusted.includes(eventName),
+          `Codex should discover the plugin ${eventName} hook, saw ${JSON.stringify(trusted)}`
+        );
+      }
 
       const execResult = await runCodexExec(testEnv, "Reply with exactly: ok", {
         cwd: workspaceDir,
@@ -2691,6 +2726,18 @@ describe("native hook dispatch", () => {
         assert.ok(
           !fs.existsSync(path.join(stateDir, "current-session.json")),
           `SessionEnd should have cleared the session marker in ${stateDir}`
+        );
+        const baselines = fs
+          .readdirSync(stateDir)
+          .filter((name) => name.startsWith("turn-baseline.") && name.endsWith(".json"));
+        assert.ok(
+          baselines.length > 0,
+          `UserPromptSubmit should have written a turn baseline in ${stateDir}`
+        );
+        const history = readStopReviewHistory(stateDir);
+        assert.ok(
+          history.some((entry) => entry.status === "skipped_no_turn_edits" && entry.claudeInvoked === false),
+          `Stop should have skipped the review, saw ${JSON.stringify(history)}`
         );
       }
     } finally {
