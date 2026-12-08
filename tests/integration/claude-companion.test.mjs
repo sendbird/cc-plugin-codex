@@ -2829,6 +2829,81 @@ rl.on("line", (line) => {
     }
   });
 
+  it("releases a reserved review job id when effort is invalid", () => {
+    const testEnv = createTestEnvironment();
+    setupGitWorkspace(testEnv.workspaceDir);
+
+    try {
+      const reserved = runCompanionJson(
+        ["review-reserve-job", "--cwd", testEnv.workspaceDir, "--json"],
+        { env: testEnv.env }
+      );
+      const reservePath = reservationPathFor(testEnv, reserved.jobId);
+      assert.equal(fs.existsSync(reservePath), true);
+
+      const result = runCompanionExpectFailure(
+        [
+          "review",
+          "--cwd",
+          testEnv.workspaceDir,
+          "--scope",
+          "working-tree",
+          "--effort",
+          "ultra",
+          "--job-id",
+          reserved.jobId,
+        ],
+        { env: testEnv.env }
+      );
+
+      assert.match(result.stderr, /Unsupported effort "ultra"/);
+      assert.equal(fs.existsSync(reservePath), false);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("does not leave sandbox settings when project-settings isolation throws", () => {
+    const testEnv = createTestEnvironment();
+    setupGitWorkspace(testEnv.workspaceDir);
+    const shimDir = path.join(testEnv.rootDir, "git-shim");
+    fs.mkdirSync(shimDir);
+    const gitPath = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(
+      path.join(shimDir, "git"),
+      `#!/bin/sh\nif [ "$1" = "merge-base" ]; then\n  echo "fatal: Not a valid object name" >&2\n  exit 128\nfi\nexec ${JSON.stringify(gitPath)} "$@"\n`,
+      { mode: 0o755 }
+    );
+    const sandboxDir = path.join(
+      testEnv.homeDir,
+      ".codex",
+      "plugins",
+      "data",
+      "cc",
+      "runtime",
+      "sandbox"
+    );
+
+    try {
+      const result = runCompanionExpectFailure(
+        ["task", "--cwd", testEnv.workspaceDir, "inspect the tree"],
+        {
+          env: {
+            ...testEnv.env,
+            PATH: `${shimDir}${path.delimiter}${testEnv.env.PATH}`,
+          },
+        }
+      );
+      assert.match(result.stderr, /Not a valid object name/);
+      const left = fs.existsSync(sandboxDir)
+        ? fs.readdirSync(sandboxDir).filter((name) => name.startsWith("cc-sandbox-"))
+        : [];
+      assert.deepEqual(left, []);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
   it("rejects unsafe explicit task job ids before touching reservation files", () => {
     const testEnv = createTestEnvironment();
 

@@ -36,6 +36,7 @@ import {
 import {
   getClaudeAvailability,
   getClaudeAuthStatus,
+  resolveConfiguredEffort,
   settingSourcesGateSkipNote,
   cleanupReviewMcpConfig,
   cleanupSandboxSettings,
@@ -91,7 +92,7 @@ function buildSetupSkip(cwd) {
     };
   }
 
-  const authStatus = getClaudeAuthStatus(cwd);
+  const authStatus = getClaudeAuthStatus(cwd, { settingSources: "user" });
   if (!authStatus.loggedIn) {
     const detail = authStatus.detail ? ` ${authStatus.detail}.` : "";
     return {
@@ -103,6 +104,16 @@ function buildSetupSkip(cwd) {
   const versionNote = settingSourcesGateSkipNote(availability.detail);
   if (versionNote) {
     return { status: "skipped_claude_version", reason: versionNote };
+  }
+
+  try {
+    resolveConfiguredEffort(undefined);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      status: "skipped_invalid_effort",
+      reason: `${detail} The turn-end review gate skipped this turn and did not block it. Fix CC_PLUGIN_CODEX_DEFAULT_EFFORT.`,
+    };
   }
 
   return null;

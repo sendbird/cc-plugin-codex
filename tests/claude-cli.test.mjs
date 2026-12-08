@@ -449,6 +449,21 @@ describe("cancelClaudeProcess", () => {
       options: { platform: "win32" },
     });
   });
+
+  it("returns cancel_failed details when Windows termination throws", async () => {
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "win32",
+      validateProcessIdentityImpl: () => true,
+      terminateProcessTreeImpl: () => {
+        throw new Error("taskkill access denied");
+      },
+    });
+
+    assert.deepEqual(result, {
+      cancelled: false,
+      note: "taskkill access denied",
+    });
+  });
 });
 
 // ===========================================================================

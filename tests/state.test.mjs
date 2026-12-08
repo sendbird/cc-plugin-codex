@@ -20,6 +20,7 @@ import {
   resolveWorkspaceHash,
   resolveStateDir,
   resolveJobsDir,
+  resolveJobFile,
   ensureStateDir,
   loadConfig,
   saveConfig,
@@ -570,6 +571,24 @@ describe("casJobStatus", () => {
     casJobStatus(PROJECT_CWD, jobId, "running", "completed");
     const lockFile = path.join(resolveJobsDir(PROJECT_CWD), `${jobId}.json.lock`);
     assert.ok(!fs.existsSync(lockFile), "Lock file should be removed after CAS");
+  });
+
+  it("does not steal a young empty lock and does recover an old one", () => {
+    const lockJobId = "test-lock-grace";
+    const lockFile = `${resolveJobFile(PROJECT_CWD, lockJobId)}.lock`;
+    writeJobFile(PROJECT_CWD, lockJobId, { id: lockJobId, status: "running" });
+    try {
+      fs.writeFileSync(lockFile, "");
+      assert.throws(() => transitionJob(PROJECT_CWD, lockJobId, ["running"], "cancelled"));
+      assert.equal(fs.existsSync(lockFile), true);
+      const stale = new Date(Date.now() - 10_000);
+      fs.utimesSync(lockFile, stale, stale);
+      const result = transitionJob(PROJECT_CWD, lockJobId, ["running"], "cancelled");
+      assert.equal(result.transitioned, true);
+    } finally {
+      try { fs.unlinkSync(path.join(resolveJobsDir(PROJECT_CWD), `${lockJobId}.json`)); } catch {}
+      try { fs.unlinkSync(lockFile); } catch {}
+    }
   });
 });
 

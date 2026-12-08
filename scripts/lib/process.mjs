@@ -55,9 +55,13 @@ export function binaryAvailable(command, versionArgs = ["--version"], options = 
   return { available: true, detail: result.stdout.trim() || result.stderr.trim() || "ok" };
 }
 
-function looksLikeMissingProcessMessage(text) {
-  return /not found|no running instance|cannot find|does not exist|no such process/i.test(text);
-}
+// Wine taskkill.c sets 128 with STRING_SEARCH_FAILED when the process is
+// missing. Chromium's process_utils.py uses the same code
+// (TASKKILL_PROCESS_NOT_FOUND_ERR). Microsoft's taskkill page does not
+// document it. Exit 128 is also reported for a failed /PID /T /F while the
+// process is still alive, so 128 means "not found" only when the pid is gone.
+// Localized taskkill text is not consulted.
+const TASKKILL_NOT_FOUND_STATUS = 128;
 
 export function terminateProcessTree(pid, options = {}) {
   if (!Number.isFinite(pid)) {
@@ -78,8 +82,11 @@ export function terminateProcessTree(pid, options = {}) {
       return { attempted: true, delivered: true, method: "taskkill", result };
     }
 
-    const combinedOutput = `${result.stderr}\n${result.stdout}`.trim();
-    if (!result.error && looksLikeMissingProcessMessage(combinedOutput)) {
+    if (
+      !result.error &&
+      result.status === TASKKILL_NOT_FOUND_STATUS &&
+      !isProcessAlive(pid, { killImpl })
+    ) {
       return { attempted: true, delivered: false, method: "taskkill", result };
     }
 

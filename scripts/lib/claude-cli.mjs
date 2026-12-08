@@ -250,12 +250,17 @@ export function assertSettingSourcesSupported(versionOutput) {
   }
 }
 
-export function getClaudeAuthStatus(cwd) {
+export function getClaudeAuthStatus(cwd, options = {}) {
   if (process.env.ANTHROPIC_API_KEY) {
     return { available: true, loggedIn: true, detail: "API key configured" };
   }
+  // `--setting-sources` is a global flag. Claude Code 2.1.339 rejects it
+  // after the subcommand (`claude auth status --setting-sources user`).
+  const args = options.settingSources
+    ? ["--setting-sources", options.settingSources, "auth", "status"]
+    : ["auth", "status"];
   try {
-    const result = spawnSync(CLAUDE_BIN, ["auth", "status"], {
+    const result = spawnSync(CLAUDE_BIN, args, {
       cwd,
       encoding: "utf8",
       timeout: 10_000,
@@ -263,10 +268,13 @@ export function getClaudeAuthStatus(cwd) {
     if (result.status !== 0) throw new Error("not authenticated");
     return { available: true, loggedIn: true, detail: "authenticated" };
   } catch {
+    const detail = options.settingSources
+      ? `not authenticated under --setting-sources ${options.settingSources}. Provider and auth settings in project or local settings are not used; put them in user settings or the environment`
+      : "not authenticated — run `claude auth login`";
     return {
       available: true,
       loggedIn: false,
-      detail: "not authenticated — run `claude auth login`",
+      detail,
     };
   }
 }
@@ -1073,10 +1081,15 @@ export async function cancelClaudeProcess(pid, pidIdentity, options = {}) {
   if (platform === "win32") {
     const terminateProcessTreeImpl =
       options.terminateProcessTreeImpl ?? terminateProcessTree;
-    const termination = terminateProcessTreeImpl(pid, { platform });
-    return termination.delivered
-      ? { cancelled: true }
-      : { cancelled: true, note: "Process not found" };
+    try {
+      const termination = terminateProcessTreeImpl(pid, { platform });
+      return termination.delivered
+        ? { cancelled: true }
+        : { cancelled: true, note: "Process not found" };
+    } catch (error) {
+      const note = error instanceof Error ? error.message : String(error);
+      return { cancelled: false, note };
+    }
   }
 
   // SIGTERM to entire process group
