@@ -548,6 +548,63 @@ describe("cancelClaudeProcess", () => {
     assert.equal(calls.some(([, signal]) => signal === "SIGKILL"), false);
   });
 
+  it("treats a zombie leader with no live peer as a dead group", async () => {
+    const calls = [];
+    const pid = 2147483001;
+    const result = await cancelClaudeProcess(pid, "recorded-identity", {
+      platform: "linux",
+      groupWaitMs: 0,
+      validateProcessIdentityImpl: () => true,
+      spawnSyncImpl: (command) => {
+        assert.equal(command, "ps");
+        return { status: 0, stdout: `${pid} ${pid} Z\n`, stderr: "" };
+      },
+      killImpl: (target, signal) => {
+        calls.push([target, signal]);
+        if (signal === "SIGTERM" && target < 0) return;
+        if (signal === 0 && target < 0) return;
+        throw Object.assign(new Error(`unexpected kill ${target} ${signal}`), {
+          code: "ESRCH",
+        });
+      },
+    });
+
+    assert.deepEqual(result, { cancelled: true });
+    assert.equal(calls.some(([, signal]) => signal === "SIGKILL"), false);
+  });
+
+  it("sends SIGKILL when a zombie leader still has a live peer", async () => {
+    const calls = [];
+    let killed = false;
+    const pid = 2147483002;
+    const gone = Object.assign(new Error("gone"), { code: "ESRCH" });
+    const result = await cancelClaudeProcess(pid, "recorded-identity", {
+      platform: "linux",
+      groupWaitMs: 0,
+      validateProcessIdentityImpl: () => true,
+      spawnSyncImpl: () => ({
+        status: 0,
+        stdout: `${pid} ${pid} Z\n77 ${pid} S\n`,
+        stderr: "",
+      }),
+      killImpl: (target, signal) => {
+        calls.push([target, signal]);
+        if (signal === "SIGKILL") {
+          killed = true;
+          return;
+        }
+        if (killed) throw gone;
+        if (signal === "SIGTERM" && target < 0) return;
+        if (signal === 0 && target < 0) return;
+        throw gone;
+      },
+    });
+
+    assert.equal(result.cancelled, true);
+    assert.equal(result.note, undefined);
+    assert.ok(calls.some(([target, signal]) => target === -pid && signal === "SIGKILL"));
+  });
+
   it("uses the injected killImpl after an inconclusive group probe", async () => {
     const calls = [];
     let killed = false;

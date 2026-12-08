@@ -17,6 +17,7 @@ import { normalizePathSlashes, resolvePluginRuntimeRoot } from "./codex-paths.mj
 import {
   getProcessIdentity,
   isProcessAlive,
+  succeededGroupProbeIsLive,
   terminateProcessTree,
   validateProcessIdentity,
 } from "./process.mjs";
@@ -1119,7 +1120,12 @@ export async function cancelClaudeProcess(pid, pidIdentity, options = {}) {
   }
 
   // Wait for process group to die
-  const dead = await waitForProcessGroup(pid, options.groupWaitMs ?? 5000, killImpl);
+  const dead = await waitForProcessGroup(
+    pid,
+    options.groupWaitMs ?? 5000,
+    killImpl,
+    options,
+  );
   if (dead) {
     return { cancelled: true };
   }
@@ -1130,7 +1136,7 @@ export async function cancelClaudeProcess(pid, pidIdentity, options = {}) {
   if (
     pidIdentity &&
     !validateProcessIdentityImpl(pid, pidIdentity) &&
-    !isProcessGroupAlive(pid, killImpl)
+    !isProcessGroupAlive(pid, killImpl, options)
   ) {
     return {
       cancelled: true,
@@ -1146,7 +1152,7 @@ export async function cancelClaudeProcess(pid, pidIdentity, options = {}) {
     return { cancelled: false, note: killed.message };
   }
 
-  const killedDead = await waitForProcessGroup(pid, 3000, killImpl);
+  const killedDead = await waitForProcessGroup(pid, 3000, killImpl, options);
   if (killedDead) {
     return { cancelled: true };
   }
@@ -1183,24 +1189,25 @@ function signalProcessGroup(pid, signal, killImpl) {
   }
 }
 
-function isProcessGroupAlive(pgid, killImpl = process.kill.bind(process)) {
-  // A successful group probe means a member is alive. ESRCH means the group
-  // is dead. Only EPERM/EACCES is inconclusive: macOS returns that for a
-  // zombie session leader, so only then fall back to the leader and zombie check.
+function isProcessGroupAlive(pgid, killImpl = process.kill.bind(process), options = {}) {
+  // ESRCH means the group is dead. EPERM/EACCES is inconclusive: macOS
+  // returns that for a zombie session leader, so only then fall back to the
+  // leader probe. A successful probe is not enough on Linux, where the same
+  // zombie still makes kill(-pgid, 0) succeed.
   try {
     killImpl(-pgid, 0);
-    return true;
   } catch (error) {
     if (!signalDenied(error)) return false;
+    return isProcessAlive(pgid, { killImpl });
   }
-  return isProcessAlive(pgid, { killImpl });
+  return succeededGroupProbeIsLive(pgid, options);
 }
 
-async function waitForProcessGroup(pgid, timeoutMs, killImpl) {
+async function waitForProcessGroup(pgid, timeoutMs, killImpl, options = {}) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (!isProcessGroupAlive(pgid, killImpl)) return true;
+    if (!isProcessGroupAlive(pgid, killImpl, options)) return true;
     await new Promise((r) => setTimeout(r, 100));
   }
-  return !isProcessGroupAlive(pgid, killImpl);
+  return !isProcessGroupAlive(pgid, killImpl, options);
 }

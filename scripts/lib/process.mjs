@@ -275,3 +275,24 @@ function isZombieProcess(pid, options = {}) {
   if (result.error || result.status !== 0) return false;
   return result.stdout.trim().startsWith("Z");
 }
+
+// kill(-pgid, 0) has already succeeded. On Linux that is also true for an
+// unreaped zombie leader, and cancel is not the parent that would reap it.
+// A group that ps lists as zombies only is dead. No ps row means trust the
+// probe: the leader may already be reaped while a child is still in the
+// group, and a mocked probe has no real ps row.
+export function succeededGroupProbeIsLive(pgid, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "linux") return true;
+  const result = runCommand("ps", ["-axo", "pid=,pgid=,stat="], options);
+  if (result.error || result.status !== 0) return true;
+  const group = Number(pgid);
+  let sawGroup = false;
+  for (const line of result.stdout.split("\n")) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 3 || Number(parts[1]) !== group) continue;
+    sawGroup = true;
+    if (!parts[2].startsWith("Z")) return true;
+  }
+  return !sawGroup;
+}
