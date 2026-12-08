@@ -2,6 +2,9 @@
  * Copyright 2026 Sendbird, Inc.
  * SPDX-License-Identifier: Apache-2.0
  */
+import fs from "node:fs";
+import path from "node:path";
+
 import { git, gitChecked, readDefaultBranch } from "./git.mjs";
 
 const INSTRUCTION_BASENAMES = new Set(["claude.md", "claude.local.md", "agents.md"]);
@@ -39,13 +42,83 @@ function isolationNote(defaultBranch, paths) {
   return `Project settings were not loaded because these files differ from the merge-base with ${defaultBranch}: ${formatPathList(paths)}.`;
 }
 
+function stripDirSuffix(relativePath) {
+  return relativePath.endsWith("/") ? relativePath.slice(0, -1) : relativePath;
+}
+
+function pathHitsTarget(changedPath, target) {
+  const changed = changedPath.toLowerCase();
+  const needle = target.rel.toLowerCase();
+  if (needle === "") return target.prefix;
+  if (changed === needle) return true;
+  return target.prefix && changed.startsWith(`${needle}/`);
+}
+
+// In-repo realpath, or the link text when it does not escape the repo.
+// An outside target is not a prefix: only that exact path can match.
+function symlinkTarget(repoRoot, linkPath) {
+  const absolute = path.join(repoRoot, ...linkPath.split("/"));
+  let real = null;
+  try {
+    real = fs.realpathSync(absolute);
+  } catch {
+    real = null;
+  }
+  if (real) {
+    let root = repoRoot;
+    try {
+      root = fs.realpathSync(repoRoot);
+    } catch {
+      root = repoRoot;
+    }
+    const rel = path.relative(root, real);
+    if (rel === "") return { rel: "", prefix: true };
+    if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
+      return { rel: rel.split(path.sep).join("/"), prefix: true };
+    }
+  }
+  let text;
+  try {
+    text = fs.readlinkSync(absolute);
+  } catch {
+    return null;
+  }
+  const normalized = text.split(/[/\\]/).join("/").replace(/^\.\//, "");
+  if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized) || normalized.split("/").includes("..")) {
+    return null;
+  }
+  return { rel: normalized, prefix: false };
+}
+
+function trackedConfigSymlinks(repoRoot) {
+  const links = [];
+  for (const record of gitNames(repoRoot, ["ls-files", "-s", "-z"])) {
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const mode = record.slice(0, tab).split(" ")[0];
+    if (mode !== "120000") continue;
+    const filePath = record.slice(tab + 1);
+    if (isProjectConfigPath(filePath)) links.push(filePath);
+  }
+  return links;
+}
+
 function changedConfigPaths(repoRoot, baseline) {
-  const names = new Set([
+  const changed = [
     ...gitNames(repoRoot, ["diff", "--name-only", "--no-renames", "-z", baseline]),
     ...gitNames(repoRoot, ["diff", "--cached", "--name-only", "--no-renames", "-z", baseline]),
     ...gitNames(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z"]),
-  ]);
-  return [...names].filter(isProjectConfigPath).sort();
+  ].map(stripDirSuffix);
+  if (changed.length === 0) return [];
+  const config = new Set(changed.filter(isProjectConfigPath));
+  for (const link of trackedConfigSymlinks(repoRoot)) {
+    const target = symlinkTarget(repoRoot, link);
+    if (!target) continue;
+    for (const name of changed) {
+      if (pathHitsTarget(name, target)) config.add(name);
+    }
+  }
+  return [...config].sort();
 }
 
 function noHistoryIsolation(defaultBranch) {

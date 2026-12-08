@@ -550,16 +550,22 @@ function checkHooksStatus() {
   };
 }
 
-function ensureClaudeReady(cwd) {
-  const authStatus = getClaudeAuthStatus(cwd);
+function ensureClaudeReady(cwd, settingSources) {
+  const authStatus = getClaudeAuthStatus(cwd, settingSources ? { settingSources } : {});
   if (!authStatus.available) {
     throw new Error(
       "Claude Code CLI is not installed or is missing required runtime support. Install it, then rerun `$cc:setup`."
     );
   }
   if (!authStatus.loggedIn) {
+    if (!settingSources) {
+      throw new Error(
+        "Claude Code CLI is not authenticated. Run `claude auth login` and retry."
+      );
+    }
+    const detail = authStatus.detail ?? "not authenticated";
     throw new Error(
-      "Claude Code CLI is not authenticated. Run `claude auth login` and retry."
+      `Claude Code CLI is ${detail}. Run \`claude auth login\` and retry.`
     );
   }
 }
@@ -802,8 +808,7 @@ function buildReviewPrompt(context) {
 // ---------------------------------------------------------------------------
 
 async function executeReviewRun(request) {
-  ensureClaudeReady(request.cwd);
-  ensureGitRepository(request.cwd);
+  const repoRoot = ensureGitRepository(request.cwd);
 
   // Sweep dead resources from previous crashed runs before allocating new ones.
   try { pruneStaleReviewWorktrees(request.cwd); } catch {}
@@ -816,12 +821,13 @@ async function executeReviewRun(request) {
   });
   const focusText = request.focusText?.trim() ?? "";
   const reviewName = request.reviewName ?? "Review";
+  const projectSettings = settingSourcesForRun(repoRoot, target.mode);
+  ensureClaudeReady(request.cwd, projectSettings.settingSources);
 
   if (reviewName === "Review") {
     // Standard review via Claude CLI — read-only sandbox + ephemeral worktree.
     const context = collectReviewContext(request.cwd, target);
     const prompt = buildReviewPrompt(context);
-    const projectSettings = settingSourcesForRun(context.repoRoot, target.mode);
     let result;
     const sandboxSettingsFile = createSandboxSettings("read-only");
     try {
@@ -890,7 +896,6 @@ async function executeReviewRun(request) {
   const context = collectReviewContext(request.cwd, target);
   const prompt = buildAdversarialReviewPrompt(context, focusText);
   const schema = readOutputSchema(REVIEW_SCHEMA_PATH);
-  const projectSettings = settingSourcesForRun(context.repoRoot, target.mode);
   let result;
   const sandboxSettingsFile = createSandboxSettings("read-only");
   try {
@@ -1015,13 +1020,20 @@ function buildTaskRunMetadata({ prompt, resumeLast = false }) {
 
 async function executeTaskRun(request) {
   let repoRoot = null;
-  try {
-    repoRoot = tryRepoRoot(request.cwd);
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
+  if (Object.hasOwn(request, "repoRoot")) {
+    repoRoot = request.repoRoot;
+  } else {
+    try {
+      repoRoot = tryRepoRoot(request.cwd);
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
   }
   const workspaceRoot = repoRoot ?? request.cwd;
-  ensureClaudeReady(request.cwd);
+  const projectSettings = request.projectSettings ?? settingSourcesForRun(repoRoot, "task");
+  if (!request.claudeReady) {
+    ensureClaudeReady(request.cwd, projectSettings.settingSources);
+  }
 
   const taskMetadata = buildTaskRunMetadata({
     prompt: request.prompt,
@@ -1033,7 +1045,6 @@ async function executeTaskRun(request) {
   //   default  → read-only:       read+web tools only, OS sandbox limits writes to /tmp, no network
   // Permission modes: dontAsk enforces allowedTools; bypassPermissions ignores them.
   const sandboxMode = request.write ? "workspace-write" : "read-only";
-  const projectSettings = settingSourcesForRun(repoRoot, "task");
   const sandboxSettingsFile = createSandboxSettings(sandboxMode);
 
   const claudeOptions = {
@@ -1701,7 +1712,14 @@ async function handleTask(argv) {
   if (!prompt && !resumeLast) {
     throw new Error("Provide a prompt, a prompt file, piped stdin, or use --resume.");
   }
-  ensureClaudeReady(cwd);
+  let taskRepoRoot = null;
+  try {
+    taskRepoRoot = tryRepoRoot(cwd);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const taskProjectSettings = settingSourcesForRun(taskRepoRoot, "task");
+  ensureClaudeReady(cwd, taskProjectSettings.settingSources);
 
   const write = Boolean(options.write);
   const ownerSessionId = resolveOwnerSessionId(options["owner-session-id"]);
@@ -1771,7 +1789,10 @@ async function handleTask(argv) {
           resumeSessionId,
           onSpawn,
           jobId: job.id,
-          onProgress: progress
+          onProgress: progress,
+          repoRoot: taskRepoRoot,
+          projectSettings: taskProjectSettings,
+          claudeReady: true,
         }),
       {
         json: options.json,

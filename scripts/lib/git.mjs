@@ -62,13 +62,12 @@ function commitRefExists(cwd, ref) {
   return result.status === 0;
 }
 
-// Local name when that commit exists, otherwise origin/<name>.
+// Local name when that commit exists, otherwise origin/<name>. A slashed
+// origin/HEAD name such as release/main is still origin/release/main.
 function verifiedCommitish(cwd, name) {
   if (commitRefExists(cwd, name)) return name;
-  if (!name.includes("/")) {
-    const remote = `origin/${name}`;
-    if (commitRefExists(cwd, remote)) return remote;
-  }
+  const remote = `origin/${name}`;
+  if (commitRefExists(cwd, remote)) return remote;
   return null;
 }
 
@@ -84,7 +83,9 @@ export function readDefaultBranch(cwd) {
     if (remoteHead.startsWith(ORIGIN_HEAD_PREFIX)) {
       const label = remoteHead.slice(ORIGIN_HEAD_PREFIX.length);
       const ref = verifiedCommitish(cwd, label);
-      return ref ? { ref, label } : null;
+      // A dangling origin/HEAD is not a default branch. Fall through to
+      // main/master/trunk instead of reporting that none exists.
+      if (ref) return { ref, label };
     }
   }
 

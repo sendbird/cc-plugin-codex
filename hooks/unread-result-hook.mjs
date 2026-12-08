@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from "node:fs";
 import process from "node:process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,8 @@ import {
   getConfig,
   listJobs,
   patchJob,
+  resolveStateDir,
+  sanitizeId,
   setCurrentSession,
   writeTurnBaseline,
 } from "../scripts/lib/state.mjs";
@@ -100,6 +103,20 @@ function listJobsSafely(workspaceRoot) {
   }
 }
 
+function clearTurnBaseline(workspaceRoot, sessionId) {
+  try {
+    fs.rmSync(
+      path.join(
+        resolveStateDir(workspaceRoot),
+        `turn-baseline.${sanitizeId(sessionId, "session ID")}.json`
+      ),
+      { force: true }
+    );
+  } catch {
+    // Stop also skips when this turn's fingerprint cannot be read.
+  }
+}
+
 function captureTurnBaseline(workspaceRoot, sessionId, cwd) {
   if (!sessionId) {
     return;
@@ -113,8 +130,9 @@ function captureTurnBaseline(workspaceRoot, sessionId, cwd) {
       fingerprint,
     });
   } catch {
-    // Baseline capture is best-effort. If it fails, Stop skips the review for
-    // this turn rather than reviewing a turn it cannot delimit.
+    // Baseline capture is best-effort. Drop any previous baseline so Stop
+    // skips this turn rather than reviewing a turn it cannot delimit.
+    clearTurnBaseline(workspaceRoot, sessionId);
   }
 }
 

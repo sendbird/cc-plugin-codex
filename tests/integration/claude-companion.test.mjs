@@ -58,7 +58,11 @@ async function main() {
     return;
   }
 
-  if (args[0] === "auth" && args[1] === "status") {
+  const authAt = args.indexOf("auth");
+  if ((args[0] === "auth" || args[0] === "--setting-sources") && authAt !== -1 && args[authAt + 1] === "status") {
+    if (process.env.CLAUDE_AUTH_LOG) {
+      require("node:fs").appendFileSync(process.env.CLAUDE_AUTH_LOG, JSON.stringify(args) + "\\n");
+    }
     process.stdout.write("authenticated\\n");
     return;
   }
@@ -1367,6 +1371,51 @@ rl.on("line", (line) => {
       );
       assert.match(refusedRescue.stderr, /2\.1\.281 or later/);
       assert.equal(fs.existsSync(invocationFile), false);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("probes auth with the same setting sources the run will use", () => {
+    const testEnv = createTestEnvironment();
+    const authLog = path.join(testEnv.rootDir, "auth-log.ndjson");
+    const env = { ...testEnv.env, CLAUDE_AUTH_LOG: authLog };
+    delete env.ANTHROPIC_API_KEY;
+    const authArgs = () => {
+      const lines = fs.readFileSync(authLog, "utf8").trim().split("\n").filter(Boolean);
+      fs.rmSync(authLog, { force: true });
+      return lines.map((line) => JSON.parse(line));
+    };
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      seedWorkingTreeDiff(testEnv.workspaceDir);
+
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["auth", "status"]]);
+
+      fs.mkdirSync(path.join(testEnv.workspaceDir, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(testEnv.workspaceDir, ".claude", "settings.json"), "{}\n", "utf8");
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "branch"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+
+      runCompanion(
+        ["task", "--cwd", testEnv.workspaceDir, "--quiet-progress", "auth sources delay=20"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
     } finally {
       cleanupTestEnvironment(testEnv);
     }
