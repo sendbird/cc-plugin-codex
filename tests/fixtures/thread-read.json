@@ -1,0 +1,55 @@
+{
+  "thread": {
+    "id": "01a2572f-3d76-7c80-8f5f-09045681c7b4",
+    "cwd": "/work/sample",
+    "cliVersion": "0.174.0",
+    "source": "exec",
+    "status": {
+      "type": "notLoaded"
+    },
+    "gitInfo": {
+      "sha": "826cef8d8db79e122dea9e55981613b55873bdea",
+      "branch": "feature/transfer",
+      "originUrl": null
+    },
+    "turns": [
+      {
+        "id": "01a2572f-410e-7dd0-9961-d243af70e6fa",
+        "status": "completed",
+        "itemsView": "full",
+        "items": [
+          {
+            "type": "userMessage",
+            "id": "01a2572f-4874-7d12-997f-099b8cc2cacf",
+            "content": [
+              {
+                "type": "text",
+                "text": "Run exactly this command and nothing else: git status --short. Then reply with the single sentence: branch checked."
+              }
+            ]
+          },
+          {
+            "type": "commandExecution",
+            "id": "toolu_018htfRg2DcFfjjZdSiXFEdX",
+            "command": "/bin/zsh -lc 'git status --short'",
+            "cwd": "/work/sample",
+            "status": "completed",
+            "commandActions": [
+              {
+                "type": "unknown",
+                "command": "git status --short"
+              }
+            ],
+            "aggregatedOutput": "git: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead\ngit: error: couldn't create cache file '/tmp/xcrun_db-G0MauO26' (errno=Operation not permitted)\n",
+            "exitCode": 0
+          },
+          {
+            "type": "agentMessage",
+            "id": "msg_1796759050054_nrydoaxxgaj",
+            "text": "branch checked."
+          }
+        ]
+      }
+    ]
+  }
+}

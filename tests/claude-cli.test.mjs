@@ -1161,6 +1161,17 @@ describe("buildArgs", () => {
     assert.equal(args[idx + 1], "max");
   });
 
+  it("passes an empty --tools value through unchanged", () => {
+    const args = buildArgs("p", { tools: "" });
+    const idx = args.indexOf("--tools");
+    assert.ok(idx >= 0);
+    assert.equal(args[idx + 1], "");
+  });
+
+  it("omits --tools when the caller does not set it", () => {
+    assert.equal(buildArgs("p").includes("--tools"), false);
+  });
+
   it("includes --session-id when provided", () => {
     const args = buildArgs("p", { sessionId: "sid-123" });
     const idx = args.indexOf("--session-id");

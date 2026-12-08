@@ -879,6 +879,10 @@ export function buildArgs(prompt, options = {}) {
   if (options.systemPrompt) {
     args.push("--system-prompt", options.systemPrompt);
   }
+  // "" disables built-in tools. A missing value leaves Claude's default set.
+  if (options.tools != null) {
+    args.push("--tools", String(options.tools));
+  }
   if (options.permissionMode) {
     args.push("--permission-mode", options.permissionMode);
   }

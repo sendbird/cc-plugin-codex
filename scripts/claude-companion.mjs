@@ -19,10 +19,11 @@
  *
  * Subcommands:
  *   setup, review, adversarial-review, task, task-worker,
- *   status, result, cancel, task-resume-candidate
+ *   transfer, status, result, cancel, task-resume-candidate
  */
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -32,6 +33,7 @@ import { parseArgs, splitRawArgumentString } from "./lib/args.mjs";
 import {
   resolveCodexHome,
   resolveExpectedPluginDataRoot,
+  resolvePluginDataRoot,
   resolveWritablePluginDataRoots,
 } from "./lib/codex-paths.mjs";
 import {
@@ -65,7 +67,12 @@ import {
   tryRepoRoot,
 } from "./lib/git.mjs";
 import { binaryAvailable, getProcessIdentity } from "./lib/process.mjs";
-import { isCodexAppServerUnavailable } from "./lib/codex-app-server.mjs";
+import { callCodexAppServer, isCodexAppServerUnavailable } from "./lib/codex-app-server.mjs";
+import {
+  buildHandoff,
+  renderTransferResult,
+  writeHandoffFile,
+} from "./lib/transfer.mjs";
 import { repairNativePluginHookTrust } from "./lib/hook-trust.mjs";
 import {
   ensureCodexWritableRoots,
@@ -141,6 +148,7 @@ function printUsage() {
       "  node scripts/claude-companion.mjs review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [--model <model>] [--effort <low|medium|high|xhigh|max>]",
       "  node scripts/claude-companion.mjs adversarial-review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [--model <model>] [--effort <low|medium|high|xhigh|max>] [focus text]",
       "  node scripts/claude-companion.mjs task [--background] [--write] [--resume-last|--resume|--fresh] [--model <model>] [--effort <low|medium|high|xhigh|max>] [prompt]",
+      "  node scripts/claude-companion.mjs transfer [--thread <id>] [--model <model>] [--effort <low|medium|high|xhigh|max>]",
       "  node scripts/claude-companion.mjs status [job-id] [--all] [--json]",
       "  node scripts/claude-companion.mjs result [job-id] [--json]",
       "  node scripts/claude-companion.mjs cancel [job-id] [--json]",
@@ -1983,6 +1991,109 @@ async function handleCancel(argv) {
 }
 
 // ---------------------------------------------------------------------------
+// Transfer
+// ---------------------------------------------------------------------------
+
+const TRANSFER_READ_TIMEOUT_MS = 60_000;
+
+function resolveTransferThreadId(explicit) {
+  const raw =
+    explicit != null && String(explicit).trim() !== ""
+      ? String(explicit).trim()
+      : String(process.env.CODEX_THREAD_ID ?? "").trim();
+  if (!raw) {
+    throw new Error(
+      "No Codex thread id. Pass --thread <id>, or run this from a Codex thread that sets CODEX_THREAD_ID."
+    );
+  }
+  return sanitizeId(raw, "thread ID");
+}
+
+async function handleTransfer(argv) {
+  const { options, positionals } = parseCommandInput(argv, {
+    valueOptions: ["thread", "model", "effort", "cwd"],
+  });
+  if (positionals.length > 0) {
+    throw new Error(`Unexpected argument: ${positionals[0]}`);
+  }
+
+  const threadId = resolveTransferThreadId(options.thread);
+  const commandCwd = resolveCommandCwd(options);
+  const readResult = await callCodexAppServer({
+    cwd: commandCwd,
+    method: "thread/read",
+    params: { threadId, includeTurns: true },
+    timeoutMs: TRANSFER_READ_TIMEOUT_MS,
+  });
+  const threadCwd = readResult?.thread?.cwd
+    ? path.resolve(String(readResult.thread.cwd))
+    : "";
+  if (!threadCwd || !fs.existsSync(threadCwd)) {
+    throw new Error(
+      `Codex thread ${threadId} has no usable working directory${threadCwd ? `: ${threadCwd}` : ""}.`
+    );
+  }
+
+  let repoRoot = null;
+  try {
+    repoRoot = tryRepoRoot(threadCwd);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const projectSettings = settingSourcesForRun(repoRoot, "task");
+  const claudeVersion = ensureClaudeReady(threadCwd, projectSettings.settingSources);
+  const handoff = buildHandoff(readResult);
+  const handoffPath = writeHandoffFile(
+    resolvePluginDataRoot(),
+    threadId,
+    handoff.markdown
+  );
+  const sessionId = randomUUID();
+  const sandboxSettingsFile = createSandboxSettings("read-only");
+  let result;
+  try {
+    result = await runClaudeTurn(threadCwd, handoff.markdown, {
+      sessionId,
+      model: resolveConfiguredModel(options.model),
+      effort: resolveConfiguredEffort(options.effort),
+      tools: "",
+      strictMcpConfig: true,
+      permissionMode: "dontAsk",
+      settingsFile: sandboxSettingsFile,
+      settingSources: projectSettings.settingSources,
+      claudeVersion,
+    });
+  } finally {
+    cleanupSandboxSettings(sandboxSettingsFile);
+  }
+
+  if (result.status !== "completed") {
+    const detail = String(result.stderr ?? "").trim();
+    throw new Error(
+      `Claude did not create the session (${result.status ?? "failed"}). Handoff: ${handoffPath}.${detail ? ` ${detail}` : ""}`
+    );
+  }
+  const reported = String(result.sessionId ?? "").trim();
+  if (reported && reported !== sessionId) {
+    throw new Error(
+      `Claude session id ${reported} did not match the requested ${sessionId}.`
+    );
+  }
+
+  process.stdout.write(
+    withProjectSettingsNote(
+      renderTransferResult({
+        cwd: threadCwd,
+        sessionId,
+        handoffPath,
+        omittedTurns: handoff.omittedTurns,
+      }),
+      projectSettings.note
+    )
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -2008,6 +2119,9 @@ async function main() {
       break;
     case "task-worker":
       await handleTaskWorker(argv);
+      break;
+    case "transfer":
+      await handleTransfer(argv);
       break;
     case "review-worker":
       await handleReviewWorker(argv);
