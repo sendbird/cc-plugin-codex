@@ -240,6 +240,9 @@ export async function runTrackedJob(job, runner, options = {}) {
       {
         startedAt: nowIso(),
         phase: "starting",
+        // A missing pid stays null so a later cancel still reads null, not undefined.
+        pid: existing.pid ?? job.pid ?? null,
+        pidIdentity: existing.pidIdentity ?? job.pidIdentity ?? null,
         logFile,
       }
     );
