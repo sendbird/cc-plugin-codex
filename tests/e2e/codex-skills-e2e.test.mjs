@@ -12,7 +12,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { createChildEnv } from "../support/child-env.mjs";
-import { setConfig } from "../../scripts/lib/state.mjs";
 
 const PROJECT_ROOT = path.resolve(
   fileURLToPath(new URL("../../", import.meta.url))
