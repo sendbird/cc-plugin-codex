@@ -447,6 +447,7 @@ describe("hooks", () => {
             ...testEnv.env,
             CLAUDE_ARGS_FILE: argsFile,
             CLAUDE_VERSION_OUTPUT: versionOutput,
+            CLAUDE_AUTH_STATUS_EXIT: "1",
           }
         );
 
@@ -454,16 +455,12 @@ describe("hooks", () => {
         assert.equal(result.stdout.trim(), "", versionOutput);
         assert.match(result.stderr, /this turn was not blocked/, versionOutput);
         assert.match(result.stderr, /Update Claude Code/, versionOutput);
+        assert.doesNotMatch(result.stderr, /not authenticated/, versionOutput);
         const snapshot = readStopReviewSnapshot(testEnv);
         assert.equal(snapshot.status, "skipped_claude_version", versionOutput);
         assert.equal(snapshot.claudeInvoked, false, versionOutput);
         const claudeArgs = JSON.parse(fs.readFileSync(argsFile, "utf8"));
-        assert.equal(claudeArgs.includes("-p"), false, versionOutput);
-        assert.deepEqual(
-          claudeArgs,
-          ["--setting-sources", "user", "auth", "status"],
-          versionOutput
-        );
+        assert.deepEqual(claudeArgs, ["--version"], versionOutput);
       } finally {
         cleanupHookEnvironment(testEnv);
       }

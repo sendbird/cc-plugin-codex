@@ -92,6 +92,11 @@ function buildSetupSkip(cwd) {
     };
   }
 
+  const versionNote = settingSourcesGateSkipNote(availability.detail);
+  if (versionNote) {
+    return { status: "skipped_claude_version", reason: versionNote };
+  }
+
   const authStatus = getClaudeAuthStatus(cwd, { settingSources: "user" });
   if (!authStatus.loggedIn) {
     const detail = authStatus.detail ? ` ${authStatus.detail}.` : "";
@@ -99,11 +104,6 @@ function buildSetupSkip(cwd) {
       status: "skipped_claude_not_ready",
       reason: `Claude Code is not set up for the review gate.${detail} Run $cc:setup and, if needed, \`claude auth login\`.`,
     };
-  }
-
-  const versionNote = settingSourcesGateSkipNote(availability.detail);
-  if (versionNote) {
-    return { status: "skipped_claude_version", reason: versionNote };
   }
 
   try {
