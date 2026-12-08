@@ -117,7 +117,7 @@ if (process.env.CLAUDE_MCP_CONFIG_FILE) {
 }
 
 if (args[0] === "--version") {
-  process.stdout.write("2.1.90 (Claude Code)\\n");
+  process.stdout.write((process.env.CLAUDE_VERSION_OUTPUT || "2.1.281 (Claude Code)") + "\\n");
   process.exit(0);
 }
 
@@ -387,8 +387,9 @@ describe("hooks", () => {
       assert.ok(permissionModeIndex >= 0);
       assert.equal(claudeArgs[permissionModeIndex + 1], "dontAsk");
       assert.ok(claudeArgs.includes("--settings"));
-      // The gate runs in the user's own repository and loads its settings.
-      assert.equal(claudeArgs.includes("--setting-sources"), false);
+      const settingSourcesIndex = claudeArgs.indexOf("--setting-sources");
+      assert.ok(settingSourcesIndex >= 0);
+      assert.equal(claudeArgs[settingSourcesIndex + 1], "user");
       assert.ok(claudeArgs.includes("--mcp-config"));
       assert.ok(claudeArgs.includes("--strict-mcp-config"));
 
@@ -416,6 +417,48 @@ describe("hooks", () => {
       );
     } finally {
       cleanupHookEnvironment(testEnv);
+    }
+  });
+
+  it("stop-review hook skips instead of blocking when Claude Code is older than 2.1.281 or unreadable", () => {
+    for (const versionOutput of ["2.1.90 (Claude Code)", "claude wrapper 2.1.280"]) {
+      const testEnv = createHookEnvironment();
+      try {
+        const stateDir = stateDirFor(testEnv.homeDir, testEnv.workspaceDir);
+        fs.mkdirSync(stateDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(stateDir, "config.json"),
+          JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
+          "utf8"
+        );
+        const argsFile = path.join(testEnv.rootDir, "claude-args.json");
+        const result = runHook(
+          STOP_HOOK,
+          [],
+          {
+            cwd: testEnv.workspaceDir,
+            last_assistant_message: "review me",
+          },
+          {
+            ...testEnv.env,
+            CLAUDE_ARGS_FILE: argsFile,
+            CLAUDE_VERSION_OUTPUT: versionOutput,
+          }
+        );
+
+        assert.equal(result.status, 0, versionOutput);
+        assert.equal(result.stdout.trim(), "", versionOutput);
+        assert.match(result.stderr, /this turn was not blocked/, versionOutput);
+        assert.match(result.stderr, /Update Claude Code/, versionOutput);
+        const snapshot = readStopReviewSnapshot(testEnv);
+        assert.equal(snapshot.status, "skipped_claude_version", versionOutput);
+        assert.equal(snapshot.claudeInvoked, false, versionOutput);
+        const claudeArgs = JSON.parse(fs.readFileSync(argsFile, "utf8"));
+        assert.equal(claudeArgs.includes("-p"), false, versionOutput);
+        assert.equal(claudeArgs.includes("--setting-sources"), false, versionOutput);
+      } finally {
+        cleanupHookEnvironment(testEnv);
+      }
     }
   });
 

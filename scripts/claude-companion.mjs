@@ -55,6 +55,7 @@ import {
   pruneStaleSandboxSettings,
   pruneStaleReviewMcpConfigs,
 } from "./lib/claude-cli.mjs";
+import { resolveProjectSettingsIsolation } from "./lib/project-settings.mjs";
 import {
   createReviewIsolation,
   pruneStaleReviewWorktrees,
@@ -782,6 +783,17 @@ function buildAdversarialReviewPrompt(context, focusText) {
   });
 }
 
+function reviewProjectSettings(repoRoot, target, isolation) {
+  if (target?.mode === "working-tree") {
+    return resolveProjectSettingsIsolation(repoRoot);
+  }
+  return { settingSources: isolation.settingSources, note: null };
+}
+
+function withProjectSettingsNote(rendered, note) {
+  return note ? `${note}\n\n${rendered}` : rendered;
+}
+
 function buildReviewPrompt(context) {
   // For standard review, provide the diff context with a simpler prompt
   return [
@@ -822,9 +834,11 @@ async function executeReviewRun(request) {
     const context = collectReviewContext(request.cwd, target);
     const prompt = buildReviewPrompt(context);
     let result;
+    let projectSettings = { note: null };
     const sandboxSettingsFile = createSandboxSettings("read-only");
     try {
       const isolation = createReviewIsolation(request.cwd, target, { label: "review" });
+      projectSettings = reviewProjectSettings(request.cwd, target, isolation);
       try {
         const mcpConfigFile = createReviewMcpConfig(isolation.gitRoot);
         try {
@@ -835,7 +849,7 @@ async function executeReviewRun(request) {
             onSpawn: request.onSpawn,
             permissionMode: "dontAsk",
             settingsFile: sandboxSettingsFile,
-            settingSources: isolation.settingSources,
+            settingSources: projectSettings.settingSources,
             mcpConfigFile,
             strictMcpConfig: true,
           });
@@ -860,14 +874,14 @@ async function executeReviewRun(request) {
         stdout: result.result
       }
     };
-    const rendered = [
+    const rendered = withProjectSettingsNote([
       `# Claude Code ${reviewName}`,
       "",
       `Target: ${target.label}`,
       "",
       typeof result.result === "string" ? result.result : JSON.stringify(result.result, null, 2),
       ""
-    ].join("\n");
+    ].join("\n"), projectSettings.note);
 
     return {
       exitStatus: resolveClaudeExitStatus(result),
@@ -890,11 +904,13 @@ async function executeReviewRun(request) {
   const prompt = buildAdversarialReviewPrompt(context, focusText);
   const schema = readOutputSchema(REVIEW_SCHEMA_PATH);
   let result;
+  let projectSettings = { note: null };
   const sandboxSettingsFile = createSandboxSettings("read-only");
   try {
     const isolation = createReviewIsolation(context.repoRoot, target, {
       label: "adversarial-review",
     });
+    projectSettings = reviewProjectSettings(context.repoRoot, target, isolation);
     try {
       const mcpConfigFile = createReviewMcpConfig(isolation.gitRoot);
       try {
@@ -909,7 +925,7 @@ async function executeReviewRun(request) {
             onSpawn: request.onSpawn,
             permissionMode: "dontAsk",
             settingsFile: sandboxSettingsFile,
-            settingSources: isolation.settingSources,
+            settingSources: projectSettings.settingSources,
             mcpConfigFile,
             strictMcpConfig: true,
           }
@@ -971,11 +987,11 @@ async function executeReviewRun(request) {
     threadId: result.sessionId,
     turnId: null,
     payload,
-    rendered: renderReviewResult(parsed, {
+    rendered: withProjectSettingsNote(renderReviewResult(parsed, {
       reviewLabel: reviewName,
       targetLabel: context.target.label,
       reasoningSummary: null
-    }),
+    }), projectSettings.note),
     summary:
       parsed.parsed?.summary ??
       firstMeaningfulLine(
@@ -1026,12 +1042,14 @@ async function executeTaskRun(request) {
   // Permission modes: dontAsk enforces allowedTools; bypassPermissions ignores them.
   const sandboxMode = request.write ? "workspace-write" : "read-only";
   const sandboxSettingsFile = createSandboxSettings(sandboxMode);
+  const projectSettings = resolveProjectSettingsIsolation(workspaceRoot);
 
   const claudeOptions = {
     model: request.model ?? undefined,
     effort: request.effort ?? undefined,
     permissionMode: request.write ? "bypassPermissions" : "dontAsk",
     settingsFile: sandboxSettingsFile,
+    settingSources: projectSettings.settingSources,
   };
 
   // workspace-write: all tools (no allowedTools = everything including MCP/Skill/Agent)
@@ -1064,11 +1082,11 @@ async function executeTaskRun(request) {
   const rawOutput =
     typeof result.finalMessage === "string" ? result.finalMessage : "";
   const failureMessage = result.stderr ?? "";
-  const rendered = renderTaskResult({
+  const rendered = withProjectSettingsNote(renderTaskResult({
       rawOutput,
       failureMessage
     }
-  );
+  ), projectSettings.note);
   const payload = {
     status: result.status,
     warning: result.warning ?? null,

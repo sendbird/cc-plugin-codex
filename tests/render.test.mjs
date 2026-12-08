@@ -205,7 +205,7 @@ describe("renderSetupReport", () => {
   it("includes warnings without changing the ready status", () => {
     const output = renderSetupReport({
       ...baseReport,
-      warnings: ["Claude Code 2.1.280 is older than 2.1.281. Branch reviews need Claude Code 2.1.281 or later."],
+      warnings: ["Claude Code 2.1.280 is older than 2.1.281. Branch reviews, the turn-end review gate, and a review or rescue whose checkout changes project config need Claude Code 2.1.281 or later."],
     });
     assert.ok(output.includes("Status: ready"));
     assert.ok(output.includes("Warnings:"));

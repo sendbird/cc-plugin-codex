@@ -63,7 +63,7 @@ npx cc-plugin-codex install
 On Windows, prefer the Sendbird marketplace path or the `npx` helper. The shell-script helper below is POSIX-only.
 Codex CLI's official guidance still treats Windows support as experimental and recommends a WSL workspace for the best Codex experience. Claude Code supports both native Windows and WSL.
 
-> **Prerequisites:** Node.js 18+, Codex with hook support, and `claude` CLI installed and authenticated. Branch reviews need Claude Code 2.1.281 or later.
+> **Prerequisites:** Node.js 18+, Codex with hook support, and `claude` CLI installed and authenticated. Branch reviews, the turn-end review gate, and a review or rescue whose checkout changes project config need Claude Code 2.1.281 or later.
 > If you don't have the Claude CLI yet:
 > ```bash
 > npm install -g @anthropic-ai/claude-code && claude auth login
@@ -145,6 +145,22 @@ Restart Codex to load the setting. The model may be any alias, full model ID, or
 **Model discovery:** run `/model` in Claude Code to see the models and effort levels available to your current account and provider, then pass the selected alias or full ID to this plugin. The plugin intentionally does not maintain a static model catalog, a per-model effort table, or force `[1m]`; Claude Code owns alias versions, supported effort levels, managed restrictions, provider routing, and extended-context eligibility.
 
 Scope `auto` (the default) inspects `git status` and chooses between working-tree and branch automatically.
+
+### Project settings and untrusted branches
+
+`claude -p` treats the working directory as trusted, so a checkout's hooks, `env`, and `.mcp.json` servers would otherwise run without a prompt.
+
+A branch review runs in a worktree of the commit under review and always passes `--setting-sources user`. It does not load that commit's hooks, `env`, `.claude/rules`, `CLAUDE.md`, or `AGENTS.md`. Project deny rules do not apply there. User settings, managed settings, and the review's own `--settings` file still do. Branch reviews need Claude Code 2.1.281 or later.
+
+The turn-end review gate always passes `--setting-sources user`. A checkout alone can fire it. If Claude Code is older than 2.1.281, or `claude --version` cannot be read as a release version, the gate skips and does not block the turn.
+
+A working-tree review, an adversarial working-tree review, and rescue (including the default `--write` mode) pass `--setting-sources user` only when project config differs from `merge-base(HEAD, <default branch>)`. The compared files are `.claude/**`, `.mcp.json`, and `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md`, at any depth. The comparison includes staged changes, unstaged changes, and untracked files that are not ignored, and it uses the repository toplevel even when the command starts in a subdirectory. A clean checkout of another branch is included, because it differs from that merge-base. A branch that is only behind the default branch is not. A checkout that shares no history with the default branch is isolated. The command prints one line naming the changed paths, capped at a few, or naming that missing history. Claude Code older than 2.1.281 is refused in that case, and the changed settings are not loaded. If no default branch can be detected, project settings load as they do today.
+
+Known limits:
+
+- A hook in the trusted base settings that runs a script the branch modified (for example `npm run lint`) still runs that script.
+- A malicious default branch is not covered.
+- A long-lived branch whose `CLAUDE.md` differs from the default branch gets isolated.
 
 In foreground, review returns the result directly. In background, the plugin uses a Codex built-in subagent, tracks the review as a job, and nudges you to open the result when it completes.
 
