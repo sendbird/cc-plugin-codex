@@ -68,12 +68,24 @@ function resolveAppServerCommand() {
   return { executable, args };
 }
 
-export async function callCodexAppServer({ cwd, method, params }) {
+export async function callCodexAppServer({
+  cwd,
+  method,
+  params,
+  timeoutMs: timeoutOverride = undefined,
+  configOverrides = [],
+}) {
   const { executable, args } = resolveAppServerCommand();
-  const timeoutMs = Number.parseInt(
-    process.env.CC_PLUGIN_CODEX_APP_SERVER_TIMEOUT_MS ?? `${DEFAULT_TIMEOUT_MS}`,
-    10
-  );
+  // -c is process-local. Callers use it to suppress Codex startup work for one RPC.
+  for (const override of configOverrides) {
+    args.push("-c", override);
+  }
+  const timeoutMs = Number.isFinite(timeoutOverride)
+    ? timeoutOverride
+    : Number.parseInt(
+        process.env.CC_PLUGIN_CODEX_APP_SERVER_TIMEOUT_MS ?? `${DEFAULT_TIMEOUT_MS}`,
+        10
+      );
 
   return await new Promise((resolvePromise, rejectPromise) => {
     let child;

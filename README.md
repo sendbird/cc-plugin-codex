@@ -18,7 +18,8 @@
   <a href="#background-jobs"><strong>Background Jobs</strong></a> ·
   <a href="#review-gate"><strong>Review Gate</strong></a> ·
   <a href="#how-this-differs-from-upstream"><strong>vs Upstream</strong></a> ·
-  <a href="https://github.com/sendbird/cc-plugin-codex/issues"><strong>Issues</strong></a>
+  <a href="https://github.com/sendbird/cc-plugin-codex/issues"><strong>Issues</strong></a> ·
+  <a href="https://hol.org/registry/plugins/sendbird%2Fcc-plugin-codex"><strong>HOL Registry</strong></a>
 </p>
 
 ---
@@ -52,7 +53,7 @@ codex plugin add cc@sendbird
 
 Then install `cc` from the Sendbird marketplace inside Codex, and run `$cc:setup` once.
 
-`cc-plugin-codex` uses Codex native plugin hooks. The active plugin copy lives under Codex's plugin cache, and hook commands resolve through `$PLUGIN_ROOT`; there is no separate local checkout install.
+`cc-plugin-codex` uses Codex native plugin hooks. The active plugin copy lives under Codex's plugin cache. On macOS and Linux the hook `command` resolves `$PLUGIN_ROOT`. On Windows, Codex does not expand that token, so each hook's `commandWindows` loads the same script from `process.env.PLUGIN_ROOT`. There is no separate local checkout install.
 
 The optional `npx` helper runs the same marketplace/cache install path and enables the required Codex feature gates:
 
@@ -104,7 +105,7 @@ When it finishes, Codex should nudge you toward the right result. If not, `$cc:s
 | `$cc:rescue` | Hand a task to Claude Code — bugs, fixes, investigations, follow-ups |
 | `$cc:status` | List running and recent Claude Code jobs, or inspect one job |
 | `$cc:result` | Open the output of a finished job |
-| `$cc:cancel` | Cancel an active background job |
+| `$cc:cancel` | Cancel an active background job, or retry one left in `cancel_failed` |
 | `$cc:setup` | Verify installation, auth, hooks, and review gate |
 
 Quick routing rule:
@@ -247,7 +248,7 @@ claude --resume <session-id>
 $cc:cancel task-abc123              # cancel a running job
 ```
 
-`$cc:cancel` signals the Claude process for that job. Run the companion command with escalated sandbox permissions, and do not try it first in the default sandbox.
+`$cc:cancel` signals the Claude process for that job. Run the companion command with escalated sandbox permissions, and do not try it first in the default sandbox. A job left in `cancel_failed` is still cancellable: run `$cc:cancel` again, with the job id or with no id when it is the only cancellable job. If the process is already gone, the retry records the job as cancelled.
 
 ### `$cc:setup`
 

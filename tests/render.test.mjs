@@ -519,6 +519,18 @@ describe("renderJobStatusReport", () => {
     assert.ok(output.includes("| Elapsed | 5s |"));
     assert.ok(output.includes("| Cancel | `$cc:cancel j2` |"));
   });
+
+  it("offers cancel again for a cancel_failed job", () => {
+    const output = renderJobStatusReport({
+      id: "j3",
+      status: "cancel_failed",
+      phase: "cancel_failed",
+      pgid: 99,
+    });
+    assert.ok(output.includes("| Cancel | `$cc:cancel j3` |"));
+    assert.ok(output.includes("| Result | `$cc:result j3` |"));
+    assert.ok(output.includes("kill -9 -99"));
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -635,6 +647,8 @@ describe("renderCancelReport", () => {
 
   it("shows manual cleanup warning for cancel_failed", () => {
     const output = renderCancelReport({ id: "j1", status: "cancel_failed", pgid: 12345 });
+    assert.match(output, /Cancel failed for j1\./);
+    assert.doesNotMatch(output, /Cancelled/);
     assert.ok(output.includes("Manual cleanup"));
     assert.ok(output.includes("kill -9 -12345"));
     assert.ok(!output.includes("Codex sandbox"));

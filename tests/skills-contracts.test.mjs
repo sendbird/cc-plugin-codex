@@ -128,9 +128,9 @@ test("internal runtime references keep the active-root and notification invarian
   assert.match(reviewRuntime, activeRootPattern);
   assert.match(reviewRuntime, /Do not derive a new runtime path from this document or the current working tree/i);
   assert.match(reviewRuntime, /Never emit an empty routing placeholder such as `--owner-session-id {2}--job-id`/i);
-  assert.match(reviewRuntime, /blocking foreground shell-tool call, not as a background terminal\/session/i);
-  assert.match(reviewRuntime, /Do not request a shell session id, poll a shell session later, or return before the companion command exits/i);
-  assert.match(reviewRuntime, /if the available shell tool is `exec_command`, call it once in non-interactive mode and wait for command exit in that same call/i);
+  assert.match(reviewRuntime, /in the foreground, not as a background terminal\/session/i);
+  assert.match(reviewRuntime, /Do not start a second command or a detached process, and do not return before the companion command exits/i);
+  assert.match(reviewRuntime, /if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits/i);
   assert.match(reviewRuntime, /`sandbox_permissions: "require_escalated"`/i);
   assert.match(reviewRuntime, /contact the Claude API for this requested review/i);
   assert.match(reviewRuntime, /Do not first try the companion command in the default network-disabled sandbox/i);
@@ -145,9 +145,9 @@ test("internal runtime references keep the active-root and notification invarian
   assert.match(rescueRuntime, /Never emit an empty routing placeholder such as `--owner-session-id {2}--job-id`/i);
   assert.match(rescueRuntime, /Do not add `--quiet-progress` by default/i);
   assert.match(rescueRuntime, /slash command as literal Claude Code task text/i);
-  assert.match(rescueRuntime, /blocking foreground shell-tool call, not as a background terminal\/session/i);
-  assert.match(rescueRuntime, /Do not request a shell session id, poll a shell session later, or return before the companion command exits/i);
-  assert.match(rescueRuntime, /if the available shell tool is `exec_command`, call it once in non-interactive mode and wait for command exit in that same call/i);
+  assert.match(rescueRuntime, /in the foreground, not as a background terminal\/session/i);
+  assert.match(rescueRuntime, /Do not start a second command or a detached process, and do not return before the companion command exits/i);
+  assert.match(rescueRuntime, /if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits/i);
   assert.match(rescueRuntime, /`sandbox_permissions: "require_escalated"`/i);
   assert.match(rescueRuntime, /contact the Claude API for this requested task/i);
   assert.match(rescueRuntime, /Do not first try the companion command in the default network-disabled sandbox/i);
@@ -199,9 +199,9 @@ test("review skills keep background execution outside the companion command", ()
   assert.match(review, /review --view-state defer/i);
   assert.match(review, /include `--owner-session-id <owner-session-id>` only when the parent resolved a non-empty owner session id/i);
   assert.match(review, /never leave an empty routing placeholder such as `--owner-session-id {2}--job-id`/i);
-  assert.match(review, /blocking foreground shell-tool call, not as a background terminal\/session/i);
-  assert.match(review, /Do not request a shell session id, poll a shell session later, or return before the companion command exits/i);
-  assert.match(review, /if the available shell tool is `exec_command`, call it once in non-interactive mode and wait for command exit in that same call/i);
+  assert.match(review, /in the foreground, not as a background terminal\/session/i);
+  assert.match(review, /Do not start a second command or a detached process, and do not return before the companion command exits/i);
+  assert.match(review, /if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits/i);
   assert.match(review, /`sandbox_permissions: "require_escalated"`/i);
   assert.match(review, /contact the Claude API for this requested review/i);
   assert.match(review, /do not first try the companion command in the default network-disabled sandbox/i);
@@ -256,9 +256,9 @@ test("review skills keep background execution outside the companion command", ()
   assert.match(adversarial, /adversarial-review --view-state defer/i);
   assert.match(adversarial, /include `--owner-session-id <owner-session-id>` only when the parent resolved a non-empty owner session id/i);
   assert.match(adversarial, /never leave an empty routing placeholder such as `--owner-session-id {2}--job-id`/i);
-  assert.match(adversarial, /blocking foreground shell-tool call, not as a background terminal\/session/i);
-  assert.match(adversarial, /Do not request a shell session id, poll a shell session later, or return before the companion command exits/i);
-  assert.match(adversarial, /if the available shell tool is `exec_command`, call it once in non-interactive mode and wait for command exit in that same call/i);
+  assert.match(adversarial, /in the foreground, not as a background terminal\/session/i);
+  assert.match(adversarial, /Do not start a second command or a detached process, and do not return before the companion command exits/i);
+  assert.match(adversarial, /if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits/i);
   assert.match(adversarial, /`sandbox_permissions: "require_escalated"`/i);
   assert.match(adversarial, /contact the Claude API for this requested review/i);
   assert.match(adversarial, /do not first try the companion command in the default network-disabled sandbox/i);
@@ -345,9 +345,9 @@ test("rescue skill documents the experimental built-in-agent forwarding path", (
   assert.match(rescue, /Background Claude Code rescue finished\. Open it with \$cc:result <reserved-job-id>\./i);
   assert.match(rescue, /fall back to:/i);
   assert.match(rescue, /Background Claude Code rescue finished\. Inspect it with \$cc:status first, then use \$cc:result for the finished job you want to open\./i);
-  assert.match(rescue, /blocking foreground shell-tool call, not as a background terminal\/session/i);
-  assert.match(rescue, /Do not request a shell session id, poll a shell session later, or return before the companion command exits/i);
-  assert.match(rescue, /if the available shell tool is `exec_command`, call it once in non-interactive mode and wait for command exit in that same call/i);
+  assert.match(rescue, /in the foreground, not as a background terminal\/session/i);
+  assert.match(rescue, /Do not start a second command or a detached process, and do not return before the companion command exits/i);
+  assert.match(rescue, /if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits/i);
   assert.match(rescue, /`sandbox_permissions: "require_escalated"`/i);
   assert.match(rescue, /contact the Claude API for this requested task/i);
   assert.match(rescue, /do not first try the companion command in the default network-disabled sandbox/i);
@@ -464,6 +464,9 @@ test("cancel skill requires escalation before signaling the Claude process", () 
     cancel,
     /Do not first try the companion command in the default network-disabled sandbox/i
   );
+  assert.match(cancel, /cancel_failed/);
+  assert.match(read("skills/status/SKILL.md"), /cancel_failed/);
+  assert.match(read("README.md"), /A job left in `cancel_failed` is still cancellable/);
   assert.doesNotMatch(read("skills/status/SKILL.md"), /require_escalated/);
   assert.doesNotMatch(read("skills/result/SKILL.md"), /require_escalated/);
 });
