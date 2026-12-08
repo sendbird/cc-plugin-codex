@@ -407,7 +407,7 @@ describe("isProcessAlive", () => {
     );
   });
 
-  it("treats an unreaped zombie as dead", { skip: process.platform === "win32" }, () => {
+  it("treats an unreaped zombie as dead", { skip: process.platform === "win32" }, async () => {
     const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
       detached: true,
       stdio: "ignore",
@@ -426,7 +426,14 @@ describe("isProcessAlive", () => {
       assert.equal(dead, true);
     } finally {
       try { process.kill(pid, "SIGKILL"); } catch {}
-      child.unref();
+      // The assertion needs the zombie. Reap it before the file ends.
+      await new Promise((resolve) => {
+        if (child.exitCode != null || child.signalCode != null) {
+          resolve();
+          return;
+        }
+        child.once("exit", resolve);
+      });
     }
   });
 });
@@ -581,6 +588,9 @@ describe("validateProcessIdentity", () => {
       assert.equal(validateProcessIdentity(child.pid, beforeExec), true);
     } finally {
       child.kill("SIGTERM");
+      if (child.exitCode == null && child.signalCode == null) {
+        await new Promise((resolve) => child.once("exit", resolve));
+      }
     }
   });
 
