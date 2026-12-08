@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createChildEnv } from "./support/child-env.mjs";
 
 const PROJECT_ROOT = path.resolve(fileURLToPath(new URL("../", import.meta.url)));
 
@@ -111,18 +112,22 @@ function copyMarketplaceFixture(sourceRoot, marketplaceName = "sendbird") {
   return marketplaceRoot;
 }
 
+function installerChildEnv(homeDir, extraEnv = {}) {
+  // The installer spawns the fake app-server with this env. Keep host Claude markers out.
+  return createChildEnv({
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    ...extraEnv,
+  });
+}
+
 function runInstaller(command, homeDir, sourceRoot, extraEnv = {}) {
   const result = spawnSync(
     process.execPath,
     [path.join(sourceRoot, "scripts", "installer-cli.mjs"), command],
     {
       cwd: sourceRoot,
-      env: {
-        ...process.env,
-        HOME: homeDir,
-        USERPROFILE: homeDir,
-        ...extraEnv,
-      },
+      env: installerChildEnv(homeDir, extraEnv),
       encoding: "utf8",
     }
   );
@@ -137,12 +142,7 @@ function runLocalPluginInstaller(command, pluginRoot, homeDir, extraEnv = {}) {
     [path.join(pluginRoot, "scripts", "local-plugin-install.mjs"), command, "--plugin-root", pluginRoot],
     {
       cwd: pluginRoot,
-      env: {
-        ...process.env,
-        HOME: homeDir,
-        USERPROFILE: homeDir,
-        ...extraEnv,
-      },
+      env: installerChildEnv(homeDir, extraEnv),
       encoding: "utf8",
     }
   );
@@ -157,12 +157,7 @@ function runLocalPluginInstallerExpectFailure(command, pluginRoot, homeDir, extr
     [path.join(pluginRoot, "scripts", "local-plugin-install.mjs"), command, "--plugin-root", pluginRoot],
     {
       cwd: pluginRoot,
-      env: {
-        ...process.env,
-        HOME: homeDir,
-        USERPROFILE: homeDir,
-        ...extraEnv,
-      },
+      env: installerChildEnv(homeDir, extraEnv),
       encoding: "utf8",
     }
   );
@@ -902,13 +897,10 @@ function runShellWrapper(scriptName, homeDir, sourceRoot, extraEnv = {}) {
   const tarballPath = createFixtureTarball(sourceRoot);
   const result = spawnSync("bash", [path.join(PROJECT_ROOT, "scripts", scriptName)], {
     cwd: PROJECT_ROOT,
-    env: {
-      ...process.env,
-      HOME: homeDir,
-      USERPROFILE: homeDir,
+    env: installerChildEnv(homeDir, {
       CC_PLUGIN_CODEX_TARBALL_URL: `file://${tarballPath}`,
       ...extraEnv,
-    },
+    }),
     encoding: "utf8",
   });
 
@@ -1280,14 +1272,11 @@ describe("installer-cli", () => {
       [path.join(sourceRoot, "scripts", "installer-cli.mjs"), "install"],
       {
         cwd: sourceRoot,
-        env: {
-          ...process.env,
-          HOME: homeDir,
-          USERPROFILE: homeDir,
+        env: installerChildEnv(homeDir, {
           ...fakeCodex.env,
           CC_PLUGIN_CODEX_MARKETPLACE_SOURCE: marketplaceRoot,
           CC_PLUGIN_CODEX_MARKETPLACE_NAME: "sendbird",
-        },
+        }),
         encoding: "utf8",
       }
     );
