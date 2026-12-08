@@ -201,6 +201,53 @@ test("records a turn baseline for the current session on UserPromptSubmit", () =
   }
 });
 
+test("drops a previous turn baseline when the next capture cannot delimit the turn", () => {
+  const testEnv = createEnv();
+  try {
+    initGitRepo(testEnv.workspaceDir);
+    fs.mkdirSync(stateDirFor(testEnv), { recursive: true });
+    fs.writeFileSync(
+      path.join(stateDirFor(testEnv), "config.json"),
+      JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
+      "utf8"
+    );
+    runHook(testEnv, {
+      hook_event_name: "UserPromptSubmit",
+      cwd: testEnv.workspaceDir,
+      session_id: "session-a",
+      prompt: "turn 1",
+    });
+    assert.equal(fs.existsSync(turnBaselinePath(testEnv, "session-a")), true);
+
+    const base = spawnSync("git", ["branch", "--show-current"], {
+      cwd: testEnv.workspaceDir,
+      encoding: "utf8",
+    }).stdout.trim();
+    runGitChecked(["checkout", "-b", "side"], testEnv.workspaceDir);
+    fs.writeFileSync(path.join(testEnv.workspaceDir, "tracked.txt"), "side\n", "utf8");
+    runGitChecked(["commit", "-am", "side"], testEnv.workspaceDir);
+    runGitChecked(["checkout", base], testEnv.workspaceDir);
+    fs.writeFileSync(path.join(testEnv.workspaceDir, "tracked.txt"), "main\n", "utf8");
+    runGitChecked(["commit", "-am", "main"], testEnv.workspaceDir);
+    const merge = spawnSync("git", ["merge", "side"], {
+      cwd: testEnv.workspaceDir,
+      encoding: "utf8",
+    });
+    assert.notEqual(merge.status, 0);
+
+    const output = runHook(testEnv, {
+      hook_event_name: "UserPromptSubmit",
+      cwd: testEnv.workspaceDir,
+      session_id: "session-a",
+      prompt: "explain the conflict",
+    });
+    assert.equal(output, "");
+    assert.equal(fs.existsSync(turnBaselinePath(testEnv, "session-a")), false);
+  } finally {
+    cleanupEnv(testEnv);
+  }
+});
+
 test("does not record a turn baseline when the review gate is disabled", () => {
   const testEnv = createEnv();
   try {

@@ -1019,7 +1019,11 @@ describe("assertSettingSourcesSupported", () => {
 
   it("rejects releases with a known --setting-sources gap", () => {
     for (const output of ["2.1.280 (Claude Code)", "2.1.246 (Claude Code)", "2.1.210 (Claude Code)", "2.0.999", "1.9.300"]) {
-      assert.throws(() => assertSettingSourcesSupported(output), /2\.1\.281 or later/, output);
+      assert.throws(
+        () => assertSettingSourcesSupported(output),
+        /2\.1\.281 or later to review a branch, or a working tree or rescue/,
+        output
+      );
     }
   });
 

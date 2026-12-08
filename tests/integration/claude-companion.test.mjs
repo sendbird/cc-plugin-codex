@@ -58,7 +58,14 @@ async function main() {
     return;
   }
 
-  if (args[0] === "auth" && args[1] === "status") {
+  const authAt = args.indexOf("auth");
+  if ((args[0] === "auth" || args[0] === "--setting-sources") && authAt !== -1 && args[authAt + 1] === "status") {
+    if (process.env.CLAUDE_AUTH_LOG) {
+      require("node:fs").appendFileSync(process.env.CLAUDE_AUTH_LOG, JSON.stringify(args) + "\\n");
+    }
+    if (process.env.CLAUDE_AUTH_STATUS_EXIT) {
+      process.exit(Number(process.env.CLAUDE_AUTH_STATUS_EXIT));
+    }
     process.stdout.write("authenticated\\n");
     return;
   }
@@ -1367,6 +1374,86 @@ rl.on("line", (line) => {
       );
       assert.match(refusedRescue.stderr, /2\.1\.281 or later/);
       assert.equal(fs.existsSync(invocationFile), false);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("probes auth with the same setting sources the run will use", () => {
+    const testEnv = createTestEnvironment();
+    const authLog = path.join(testEnv.rootDir, "auth-log.ndjson");
+    const env = { ...testEnv.env, CLAUDE_AUTH_LOG: authLog };
+    delete env.ANTHROPIC_API_KEY;
+    const authArgs = () => {
+      const lines = fs.readFileSync(authLog, "utf8").trim().split("\n").filter(Boolean);
+      fs.rmSync(authLog, { force: true });
+      return lines.map((line) => JSON.parse(line));
+    };
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      seedWorkingTreeDiff(testEnv.workspaceDir);
+
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["auth", "status"]]);
+
+      fs.mkdirSync(path.join(testEnv.workspaceDir, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(testEnv.workspaceDir, ".claude", "settings.json"), "{}\n", "utf8");
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "branch"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+
+      runCompanion(
+        ["task", "--cwd", testEnv.workspaceDir, "--quiet-progress", "auth sources delay=20"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("explains a user-only auth failure separately from a plain login failure", () => {
+    const testEnv = createTestEnvironment();
+    const env = { ...testEnv.env, CLAUDE_AUTH_STATUS_EXIT: "1" };
+    delete env.ANTHROPIC_API_KEY;
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+
+      const branch = runCompanionExpectFailure(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "branch"],
+        { env }
+      );
+      assert.match(branch.stderr, /user-level settings only/);
+      assert.match(branch.stderr, /project settings were isolated or this is a branch review/);
+      assert.match(branch.stderr, /CLAUDE_CODE_USE_BEDROCK/);
+      assert.match(branch.stderr, /ANTHROPIC_BASE_URL/);
+      assert.match(branch.stderr, /apiKeyHelper/);
+      assert.match(branch.stderr, /~\/\.claude\/settings\.json/);
+      assert.match(branch.stderr, /claude auth login/);
+      assert.doesNotMatch(branch.stderr, /Claude Code CLI is not authenticated under/);
+
+      const workingTree = runCompanionExpectFailure(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.match(
+        workingTree.stderr,
+        /Claude Code CLI is not authenticated\. Run `claude auth login` and retry\./
+      );
+      assert.doesNotMatch(workingTree.stderr, /user-level settings only/);
     } finally {
       cleanupTestEnvironment(testEnv);
     }

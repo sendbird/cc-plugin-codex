@@ -9,7 +9,7 @@ Primary helper:
 
 Execution rules:
 - The rescue subagent is a forwarder, not an operator. Launch exactly one `task` command and return that stdout unchanged.
-- If that stdout says project settings were not loaded, return that note unchanged with the rest of the stdout. Rescue passes `--setting-sources user`, including for `--write`, only when `.claude/**`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md` at any depth differs from the merge-base with the default branch, or the checkout shares no history with that branch. Names match case-insensitively, a `.claude` path counts even when it is the whole entry, and a checkout with no commits yet is compared to the empty tree.
+- If that stdout says project settings were not loaded, return that note unchanged with the rest of the stdout. Rescue passes `--setting-sources user`, including for `--write`, only when `.claude/**`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md` at any depth differs from the merge-base with the default branch, or the checkout shares no history with that branch. Names match case-insensitively, a `.claude` path counts even when it is the whole entry, an untracked `.claude/` directory entry counts, a tracked in-repo symlink target counts when the symlink path is project config, and a checkout with no commits yet is compared to the empty tree.
 - Prefer the helper over hand-rolled Bash, direct Claude Code CLI strings, or any other orchestration path.
 - Never call `setup`, `review`, `adversarial-review`, `status`, `result`, or `cancel` from the rescue forwarder.
 - You may consult `../task-prompt-shaping/prompt-shaping.md` to rewrite the user's request into a tighter Claude Code prompt before the single `task` call.
