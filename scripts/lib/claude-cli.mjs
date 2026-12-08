@@ -28,7 +28,6 @@ const CLAUDE_PACKAGE_EXE_PARTS = [
   "claude.exe",
 ];
 
-/** @visibleForTesting */
 export function resolveClaudeBin(options = {}) {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
@@ -141,7 +140,6 @@ function appendTextTail(existing, chunk, maxBytes) {
 /**
  * Classify a `claude --version` spawnSync result.
  * ENOENT stays "not found". A timeout or any other failure keeps its own detail.
- * @visibleForTesting
  */
 export function claudeAvailabilityFromProbe(result) {
   const error = result?.error;
@@ -197,36 +195,42 @@ function isBelowSettingSourcesMin(parts) {
   return (major - minMajor || minor - minMinor || patch - minPatch) < 0;
 }
 
+export function settingSourcesSupport(versionOutput) {
+  const release = readClaudeRelease(versionOutput);
+  const min = SETTING_SOURCES_MIN_VERSION.join(".");
+  return {
+    release,
+    supported: Boolean(release) && !isBelowSettingSourcesMin(release.parts),
+    min,
+  };
+}
+
 /**
  * Warning text when a readable release is older than SETTING_SOURCES_MIN_VERSION.
  * Unreadable output returns null; commands that isolate still refuse that output.
- * @visibleForTesting
  */
 export function branchReviewVersionWarning(versionOutput) {
-  const release = readClaudeRelease(versionOutput);
-  if (!release || !isBelowSettingSourcesMin(release.parts)) return null;
-  const min = SETTING_SOURCES_MIN_VERSION.join(".");
-  return `Claude Code ${release.text} is older than ${min}. Branch reviews, the turn-end review gate, and a review or rescue whose checkout changes project config need Claude Code ${min} or later.`;
+  const support = settingSourcesSupport(versionOutput);
+  if (!support.release || support.supported) return null;
+  return `Claude Code ${support.release.text} is older than ${support.min}. Branch reviews, the turn-end review gate, and a review or rescue whose checkout changes project config need Claude Code ${support.min} or later.`;
 }
 
 /**
  * Skip note for the unattended turn-end gate. Null when the release can apply
  * `--setting-sources`. The gate must not block on an old or unreadable CLI.
- * @visibleForTesting
  */
 export function settingSourcesGateSkipNote(versionOutput) {
-  const min = SETTING_SOURCES_MIN_VERSION.join(".");
-  const release = readClaudeRelease(versionOutput);
-  if (!release) {
+  const support = settingSourcesSupport(versionOutput);
+  if (!support.release) {
     return (
       `Cannot read a Claude Code release version from \`claude --version\` output ${JSON.stringify(versionOutput)}. ` +
-      `The turn-end review gate needs Claude Code ${min} or later, so this turn was not blocked. Update Claude Code.`
+      `The turn-end review gate needs Claude Code ${support.min} or later, so this turn was not blocked. Update Claude Code.`
     );
   }
-  if (!isBelowSettingSourcesMin(release.parts)) return null;
+  if (support.supported) return null;
   return (
-    `Claude Code ${release.text} is older than ${min}. ` +
-    `The turn-end review gate needs Claude Code ${min} or later, so this turn was not blocked. Update Claude Code.`
+    `Claude Code ${support.release.text} is older than ${support.min}. ` +
+    `The turn-end review gate needs Claude Code ${support.min} or later, so this turn was not blocked. Update Claude Code.`
   );
 }
 
@@ -234,18 +238,17 @@ export function settingSourcesGateSkipNote(versionOutput) {
  * Throw unless `claude --version` output starts with a release version, plain
  * `major.minor.patch`, at or above SETTING_SOURCES_MIN_VERSION.
  */
-/** @visibleForTesting */
 export function assertSettingSourcesSupported(versionOutput) {
-  const release = readClaudeRelease(versionOutput);
-  if (!release) {
+  const support = settingSourcesSupport(versionOutput);
+  if (!support.release) {
     throw new Error(
       `Cannot read a Claude Code release version from \`claude --version\` output ${JSON.stringify(versionOutput)}.`
     );
   }
-  if (isBelowSettingSourcesMin(release.parts)) {
+  if (!support.supported) {
     throw new Error(
-      `Claude Code ${release.text} can load settings from the code under review even with --setting-sources. ` +
-        `Update Claude Code to ${SETTING_SOURCES_MIN_VERSION.join(".")} or later to review a branch.`
+      `Claude Code ${support.release.text} can load settings from the code under review even with --setting-sources. ` +
+        `Update Claude Code to ${support.min} or later to review a branch.`
     );
   }
 }
@@ -815,7 +818,6 @@ export function resolveEffort(effort) {
  * The prompt is intentionally excluded and is written to stdin by runClaudeTurn
  * so Windows process creation never has to carry a repository-sized prompt.
  */
-/** @visibleForTesting */
 export function buildArgs(prompt, options = {}) {
   const args = ["-p"];
   // No --bare: it breaks OAuth auth. Isolation is achieved via --allowedTools.
@@ -893,11 +895,15 @@ export function buildArgs(prompt, options = {}) {
  */
 export async function runClaudeTurn(cwd, prompt, options = {}) {
   if (options.settingSources) {
-    const claude = getClaudeAvailability(cwd);
-    if (!claude.available) {
-      throw new Error(claude.detail);
+    let versionOutput = options.claudeVersion;
+    if (versionOutput == null) {
+      const claude = getClaudeAvailability(cwd);
+      if (!claude.available) {
+        throw new Error(claude.detail);
+      }
+      versionOutput = claude.detail;
     }
-    assertSettingSourcesSupported(claude.detail);
+    assertSettingSourcesSupported(versionOutput);
   }
   const args = buildArgs(prompt, {
     outputFormat: "stream-json",

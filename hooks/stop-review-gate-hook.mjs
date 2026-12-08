@@ -87,22 +87,26 @@ function buildSetupSkip(cwd) {
   const availability = getClaudeAvailability(cwd);
   if (!availability.available) {
     return {
-      status: "skipped_claude_not_ready",
-      reason: `Claude Code is not set up for the review gate. ${availability.detail}. Run $cc:setup.`,
+      skip: {
+        status: "skipped_claude_not_ready",
+        reason: `Claude Code is not set up for the review gate. ${availability.detail}. Run $cc:setup.`,
+      },
     };
   }
 
   const versionNote = settingSourcesGateSkipNote(availability.detail);
   if (versionNote) {
-    return { status: "skipped_claude_version", reason: versionNote };
+    return { skip: { status: "skipped_claude_version", reason: versionNote } };
   }
 
   const authStatus = getClaudeAuthStatus(cwd, { settingSources: "user" });
   if (!authStatus.loggedIn) {
     const detail = authStatus.detail ? ` ${authStatus.detail}.` : "";
     return {
-      status: "skipped_claude_not_ready",
-      reason: `Claude Code is not set up for the review gate.${detail} Run $cc:setup and, if needed, \`claude auth login\`.`,
+      skip: {
+        status: "skipped_claude_not_ready",
+        reason: `Claude Code is not set up for the review gate.${detail} Run $cc:setup and, if needed, \`claude auth login\`.`,
+      },
     };
   }
 
@@ -111,12 +115,14 @@ function buildSetupSkip(cwd) {
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return {
-      status: "skipped_invalid_effort",
-      reason: `${detail} The turn-end review gate skipped this turn and did not block it. Fix CC_PLUGIN_CODEX_DEFAULT_EFFORT.`,
+      skip: {
+        status: "skipped_invalid_effort",
+        reason: `${detail} The turn-end review gate skipped this turn and did not block it. Fix CC_PLUGIN_CODEX_DEFAULT_EFFORT.`,
+      },
     };
   }
 
-  return null;
+  return { versionOutput: availability.detail };
 }
 
 // ---------------------------------------------------------------------------
@@ -205,7 +211,7 @@ function parseStopReviewOutput(rawOutput) {
 // Review execution via Claude CLI
 // ---------------------------------------------------------------------------
 
-async function runStopReview(cwd, input = {}) {
+async function runStopReview(cwd, input = {}, claudeVersion = null) {
   const prompt = buildStopReviewPrompt(input);
   const sandboxSettingsFile = createSandboxSettings("read-only");
   let mcpConfigFile = null;
@@ -219,6 +225,7 @@ async function runStopReview(cwd, input = {}) {
       permissionMode: "dontAsk",
       settingsFile: sandboxSettingsFile,
       settingSources: "user",
+      claudeVersion,
       mcpConfigFile,
       strictMcpConfig: true,
     });
@@ -436,16 +443,16 @@ async function main() {
     return;
   }
 
-  const setupSkip = buildSetupSkip(cwd);
-  if (setupSkip) {
+  const setup = buildSetupSkip(cwd);
+  if (setup.skip) {
     persistFinal({
-      status: setupSkip.status,
-      reason: setupSkip.reason,
+      status: setup.skip.status,
+      reason: setup.skip.reason,
       claudeInvoked: false,
       runningTaskNote,
       ...fingerprintFields,
     });
-    logNote(setupSkip.reason);
+    logNote(setup.skip.reason);
     logNote(runningTaskNote);
     return;
   }
@@ -456,7 +463,7 @@ async function main() {
     runningTaskNote,
     ...fingerprintFields,
   });
-  const review = await runStopReview(cwd, input);
+  const review = await runStopReview(cwd, input, setup.versionOutput);
   if (!review.ok) {
     persistFinal({
       status: "blocked",
