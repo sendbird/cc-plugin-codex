@@ -44,9 +44,8 @@ import {
   runClaudeReview,
   runClaudeAdversarialReview,
   cancelClaudeProcess,
-  resolveModel,
   resolveConfiguredEffort,
-  resolveDefaultModel,
+  resolveConfiguredModel,
   SANDBOX_READ_ONLY_TOOLS,
   createSandboxSettings,
   cleanupSandboxSettings,
@@ -1590,8 +1589,7 @@ async function handleReviewCommand(argv, config) {
     Boolean(options.background)
   );
 
-  const requestedModel = resolveModel(options.model);
-  const resolvedModel = resolveDefaultModel(requestedModel);
+  const resolvedModel = resolveConfiguredModel(options.model);
 
   await withReleasedReservation(workspaceRoot, explicitJobId, async () => {
     // Validate inside the reservation guard so failures do not leak markers.
@@ -1692,8 +1690,7 @@ async function handleTask(argv) {
   const cwd = resolveCommandCwd(options);
   const workspaceRoot = resolveCommandWorkspace(options);
 
-  const requestedModel = resolveModel(options.model);
-  const model = resolveDefaultModel(requestedModel);
+  const model = resolveConfiguredModel(options.model);
   const effort = resolveConfiguredEffort(options.effort);
   const prompt = readTaskPrompt(cwd, options, positionals);
   const markViewedOnSuccess = resolveMarkViewedOnSuccess(

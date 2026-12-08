@@ -777,15 +777,23 @@ export function resolveDefaultModel(model) {
   return model;
 }
 
+// Canonical model for a Claude launch. Explicit wins, then the env model, then
+// `fallback` (opus). Pass `null` when an unset model must stay unset — the
+// turn-end gate does that and must not invent --model opus.
+export function resolveConfiguredModel(model, fallback = DEFAULT_MODEL) {
+  return (
+    resolveModel(model) ||
+    resolveModel(configuredEnv("CC_PLUGIN_CODEX_DEFAULT_MODEL")) ||
+    fallback ||
+    undefined
+  );
+}
+
 // Explicit effort wins. Otherwise use CC_PLUGIN_CODEX_DEFAULT_EFFORT, validated
 // with the same rules as --effort. Blank means no effort. Invalid is an error.
 export function resolveConfiguredEffort(effort) {
-  if (effort != null && String(effort).trim() !== "") {
-    return resolveEffort(effort);
-  }
-  const configured = configuredEnv("CC_PLUGIN_CODEX_DEFAULT_EFFORT");
-  if (!configured) return undefined;
-  return resolveEffort(configured);
+  const explicit = effort != null && String(effort).trim() !== "";
+  return resolveEffort(explicit ? effort : configuredEnv("CC_PLUGIN_CODEX_DEFAULT_EFFORT"));
 }
 
 export function resolveModel(model) {
@@ -838,15 +846,14 @@ export function buildArgs(prompt, options = {}) {
   }
   // Gate on the resolved value, not the raw input: both resolvers return
   // undefined for whitespace-only strings, and pushing undefined into argv
-  // throws ERR_INVALID_ARG_TYPE in spawn().
-  // Callers that already chose a model (including the opus fallback) pass it in.
-  // Callers that omit model, such as the stop-review gate, get the env model
-  // only. An unset env does not invent --model opus.
-  const model = resolveModel(options.model) || resolveModel(configuredEnv("CC_PLUGIN_CODEX_DEFAULT_MODEL"));
+  // throws ERR_INVALID_ARG_TYPE in spawn(). Callers resolve env defaults
+  // before this and pass the result in. This function does not read the
+  // environment.
+  const model = resolveModel(options.model);
   if (model) {
     args.push("--model", model);
   }
-  const effort = resolveConfiguredEffort(options.effort);
+  const effort = resolveEffort(options.effort);
   if (effort) {
     args.push("--effort", effort);
   }

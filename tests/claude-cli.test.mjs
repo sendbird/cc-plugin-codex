@@ -12,6 +12,7 @@ import {
   resolveModel,
   resolveEffort,
   resolveConfiguredEffort,
+  resolveConfiguredModel,
   resolveDefaultModel,
   resolveClaudeBin,
   buildArgs,
@@ -880,23 +881,29 @@ describe("buildArgs", () => {
   });
 
   it("adds env model and effort only when those variables are set", () => {
-    const unset = buildArgs("p");
+    // buildArgs forwards the caller's choice. The gate resolves env first and
+    // passes null as the model fallback so an unset model does not become opus.
+    const launch = () => ({
+      model: resolveConfiguredModel(undefined, null),
+      effort: resolveConfiguredEffort(),
+    });
+    const unset = buildArgs("p", launch());
     assert.equal(unset.includes("--model"), false);
     assert.equal(unset.includes("--effort"), false);
 
     process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "  Sonnet  ";
-    const modelOnly = buildArgs("p");
+    const modelOnly = buildArgs("p", launch());
     assert.equal(modelOnly[modelOnly.indexOf("--model") + 1], "sonnet");
     assert.equal(modelOnly.includes("--effort"), false);
 
     delete process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL;
     process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = " HIGH ";
-    const effortOnly = buildArgs("p");
+    const effortOnly = buildArgs("p", launch());
     assert.equal(effortOnly.includes("--model"), false);
     assert.equal(effortOnly[effortOnly.indexOf("--effort") + 1], "high");
 
     process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "haiku";
-    const configured = buildArgs("p");
+    const configured = buildArgs("p", launch());
     assert.equal(configured[configured.indexOf("--model") + 1], "haiku");
     assert.equal(configured[configured.indexOf("--effort") + 1], "high");
   });
@@ -904,14 +911,18 @@ describe("buildArgs", () => {
   it("lets an explicit model and effort win over the env defaults", () => {
     process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "sonnet";
     process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "high";
-    const args = buildArgs("p", { model: "haiku", effort: "low" });
+    const args = buildArgs("p", {
+      model: resolveConfiguredModel("haiku"),
+      effort: resolveConfiguredEffort("low"),
+    });
     assert.equal(args[args.indexOf("--model") + 1], "haiku");
     assert.equal(args[args.indexOf("--effort") + 1], "low");
   });
 
   it("rejects an invalid env effort instead of dropping it", () => {
     process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "ultra";
-    assert.throws(() => buildArgs("p"), /Unsupported effort "ultra"/);
+    assert.throws(() => resolveConfiguredEffort(), /Unsupported effort "ultra"/);
+    assert.doesNotThrow(() => buildArgs("p"));
   });
 
   it("includes --effort with resolved effort", () => {

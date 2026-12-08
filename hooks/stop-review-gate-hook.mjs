@@ -37,6 +37,7 @@ import {
   getClaudeAvailability,
   getClaudeAuthStatus,
   resolveConfiguredEffort,
+  resolveConfiguredModel,
   settingSourcesGateSkipNote,
   cleanupReviewMcpConfig,
   cleanupSandboxSettings,
@@ -110,8 +111,9 @@ function buildSetupSkip(cwd) {
     };
   }
 
+  let effort;
   try {
-    resolveConfiguredEffort(undefined);
+    effort = resolveConfiguredEffort(undefined);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return {
@@ -122,7 +124,11 @@ function buildSetupSkip(cwd) {
     };
   }
 
-  return { versionOutput: availability.detail };
+  return {
+    versionOutput: availability.detail,
+    model: resolveConfiguredModel(undefined, null),
+    effort,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +217,7 @@ function parseStopReviewOutput(rawOutput) {
 // Review execution via Claude CLI
 // ---------------------------------------------------------------------------
 
-async function runStopReview(cwd, input = {}, claudeVersion = null) {
+async function runStopReview(cwd, input = {}, launch = {}) {
   const prompt = buildStopReviewPrompt(input);
   const sandboxSettingsFile = createSandboxSettings("read-only");
   let mcpConfigFile = null;
@@ -225,7 +231,9 @@ async function runStopReview(cwd, input = {}, claudeVersion = null) {
       permissionMode: "dontAsk",
       settingsFile: sandboxSettingsFile,
       settingSources: "user",
-      claudeVersion,
+      claudeVersion: launch.claudeVersion ?? null,
+      model: launch.model,
+      effort: launch.effort,
       mcpConfigFile,
       strictMcpConfig: true,
     });
@@ -463,7 +471,11 @@ async function main() {
     runningTaskNote,
     ...fingerprintFields,
   });
-  const review = await runStopReview(cwd, input, setup.versionOutput);
+  const review = await runStopReview(cwd, input, {
+    claudeVersion: setup.versionOutput,
+    model: setup.model,
+    effort: setup.effort,
+  });
   if (!review.ok) {
     persistFinal({
       status: "blocked",
