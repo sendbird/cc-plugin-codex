@@ -500,6 +500,136 @@ describe("cancelClaudeProcess", () => {
     assert.deepEqual(calls[0], [-12345, "SIGTERM"]);
     assert.deepEqual(calls[1], [12345, "SIGTERM"]);
   });
+
+  it("sends SIGKILL when the leader is gone but the group is still alive", async () => {
+    const calls = [];
+    let killed = false;
+    const gone = Object.assign(new Error("gone"), { code: "ESRCH" });
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      groupWaitMs: 0,
+      validateProcessIdentityImpl: () => true,
+      killImpl: (pid, signal) => {
+        calls.push([pid, signal]);
+        if (signal === "SIGKILL") {
+          killed = true;
+          return;
+        }
+        if (killed) throw gone;
+        if (signal === 0) {
+          if (pid < 0) return;
+          throw gone;
+        }
+      },
+    });
+
+    assert.equal(result.cancelled, true);
+    assert.ok(calls.some(([pid, signal]) => pid === -12345 && signal === "SIGKILL"));
+    assert.equal(calls.some(([pid, signal]) => pid > 0 && signal === 0), false);
+  });
+
+  it("treats ESRCH on the group probe as a dead group", async () => {
+    const calls = [];
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      groupWaitMs: 0,
+      validateProcessIdentityImpl: () => true,
+      killImpl: (pid, signal) => {
+        calls.push([pid, signal]);
+        if (signal === "SIGTERM" && pid < 0) return;
+        if (signal === 0 && pid < 0) {
+          throw Object.assign(new Error("gone"), { code: "ESRCH" });
+        }
+        throw new Error(`unexpected kill ${pid} ${signal}`);
+      },
+    });
+
+    assert.deepEqual(result, { cancelled: true });
+    assert.equal(calls.some(([, signal]) => signal === "SIGKILL"), false);
+  });
+
+  it("uses the injected killImpl after an inconclusive group probe", async () => {
+    const calls = [];
+    let killed = false;
+    const denied = Object.assign(new Error("denied"), { code: "EPERM" });
+    const gone = Object.assign(new Error("gone"), { code: "ESRCH" });
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      groupWaitMs: 0,
+      validateProcessIdentityImpl: () => true,
+      killImpl: (pid, signal) => {
+        calls.push([pid, signal]);
+        if (signal === "SIGKILL") {
+          killed = true;
+          return;
+        }
+        if (killed) throw gone;
+        if (pid < 0) throw denied;
+      },
+    });
+
+    assert.equal(result.cancelled, true);
+    assert.ok(calls.some(([pid, signal]) => pid === 12345 && signal === 0));
+    assert.ok(calls.some(([pid, signal]) => pid === -12345 && signal === "SIGKILL"));
+  });
+
+  it("sends SIGKILL when the leader identity is gone but the group is alive", async () => {
+    const calls = [];
+    let killed = false;
+    let identityChecks = 0;
+    const gone = Object.assign(new Error("gone"), { code: "ESRCH" });
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      groupWaitMs: 0,
+      validateProcessIdentityImpl: () => {
+        identityChecks += 1;
+        return identityChecks === 1;
+      },
+      killImpl: (pid, signal) => {
+        calls.push([pid, signal]);
+        if (signal === "SIGKILL") {
+          killed = true;
+          return;
+        }
+        if (killed) throw gone;
+        if (signal === 0 && pid > 0) throw gone;
+      },
+    });
+
+    assert.equal(result.cancelled, true);
+    assert.equal(result.note, undefined);
+    assert.ok(calls.some(([pid, signal]) => pid === -12345 && signal === "SIGKILL"));
+  });
+
+  it("does not send SIGKILL when the leader identity and the group are both gone", async () => {
+    const calls = [];
+    let probes = 0;
+    let identityChecks = 0;
+    const gone = Object.assign(new Error("gone"), { code: "ESRCH" });
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      groupWaitMs: 0,
+      validateProcessIdentityImpl: () => {
+        identityChecks += 1;
+        return identityChecks === 1;
+      },
+      killImpl: (pid, signal) => {
+        calls.push([pid, signal]);
+        if (signal === "SIGTERM") return;
+        if (signal === 0 && pid < 0) {
+          probes += 1;
+          if (probes === 1) return;
+        }
+        throw gone;
+      },
+    });
+
+    assert.deepEqual(result, {
+      cancelled: true,
+      note: "Process exited during SIGTERM wait",
+    });
+    assert.equal(calls.some(([, signal]) => signal === "SIGKILL"), false);
+  });
 });
 
 // ===========================================================================

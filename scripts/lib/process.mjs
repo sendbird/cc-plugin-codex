@@ -253,8 +253,8 @@ export function isProcessAlive(pid, options = {}) {
   }
   // kill(pid, 0) succeeds for a zombie until its parent reaps it. Cancel runs
   // in another process, so that parent can stay blocked and the zombie must
-  // count as dead. A custom killImpl has no process to stat.
-  if (options.killImpl) return true;
+  // count as dead. An injected killImpl still reaches this stat: a missing
+  // pid is not a zombie.
   return !isZombieProcess(pid, options);
 }
 

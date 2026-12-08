@@ -1119,13 +1119,19 @@ export async function cancelClaudeProcess(pid, pidIdentity, options = {}) {
   }
 
   // Wait for process group to die
-  const dead = await waitForProcessGroup(pid, 5000, killImpl);
+  const dead = await waitForProcessGroup(pid, options.groupWaitMs ?? 5000, killImpl);
   if (dead) {
     return { cancelled: true };
   }
 
-  // Escalate to SIGKILL
-  if (pidIdentity && !validateProcessIdentityImpl(pid, pidIdentity)) {
+  // Escalate to SIGKILL. A reaped leader no longer matches its identity, but
+  // a child that ignored SIGTERM is still in the group. Only skip when that
+  // group is gone too, so a recycled pid is not signaled.
+  if (
+    pidIdentity &&
+    !validateProcessIdentityImpl(pid, pidIdentity) &&
+    !isProcessGroupAlive(pid, killImpl)
+  ) {
     return {
       cancelled: true,
       note: "Process exited during SIGTERM wait",
@@ -1178,22 +1184,16 @@ function signalProcessGroup(pid, signal, killImpl) {
 }
 
 function isProcessGroupAlive(pgid, killImpl = process.kill.bind(process)) {
-  // EPERM/EACCES on the group is inconclusive. macOS returns EPERM for a
-  // zombie session leader, and kill(pid, 0) still succeeds until reaping.
-  // ESRCH on either probe means the leader is gone. A direct EPERM means
-  // the leader is alive. A zombie leader is dead even when the group probe
-  // itself succeeds.
+  // A successful group probe means a member is alive. ESRCH means the group
+  // is dead. Only EPERM/EACCES is inconclusive: macOS returns that for a
+  // zombie session leader, so only then fall back to the leader and zombie check.
   try {
     killImpl(-pgid, 0);
+    return true;
   } catch (error) {
     if (!signalDenied(error)) return false;
   }
-  try {
-    killImpl(pgid, 0);
-  } catch (error) {
-    return signalDenied(error);
-  }
-  return isProcessAlive(pgid);
+  return isProcessAlive(pgid, { killImpl });
 }
 
 async function waitForProcessGroup(pgid, timeoutMs, killImpl) {
