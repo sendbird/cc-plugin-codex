@@ -18,7 +18,8 @@
   <a href="#background-jobs"><strong>Background Jobs</strong></a> ·
   <a href="#review-gate"><strong>Review Gate</strong></a> ·
   <a href="#how-this-differs-from-upstream"><strong>vs Upstream</strong></a> ·
-  <a href="https://github.com/sendbird/cc-plugin-codex/issues"><strong>Issues</strong></a>
+  <a href="https://github.com/sendbird/cc-plugin-codex/issues"><strong>Issues</strong></a> ·
+  <a href="https://hol.org/registry/plugins/sendbird%2Fcc-plugin-codex"><strong>HOL Registry</strong></a>
 </p>
 
 ---
