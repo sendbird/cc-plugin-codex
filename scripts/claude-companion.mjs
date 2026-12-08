@@ -44,9 +44,8 @@ import {
   runClaudeReview,
   runClaudeAdversarialReview,
   cancelClaudeProcess,
-  resolveModel,
   resolveConfiguredEffort,
-  resolveDefaultModel,
+  resolveConfiguredModel,
   SANDBOX_READ_ONLY_TOOLS,
   createSandboxSettings,
   cleanupSandboxSettings,
@@ -55,7 +54,7 @@ import {
   pruneStaleSandboxSettings,
   pruneStaleReviewMcpConfigs,
 } from "./lib/claude-cli.mjs";
-import { resolveProjectSettingsIsolation } from "./lib/project-settings.mjs";
+import { settingSourcesForRun } from "./lib/project-settings.mjs";
 import {
   createReviewIsolation,
   pruneStaleReviewWorktrees,
@@ -64,7 +63,8 @@ import { readStdinIfPiped } from "./lib/fs.mjs";
 import {
   collectReviewContext,
   ensureGitRepository,
-  resolveReviewTarget
+  resolveReviewTarget,
+  tryRepoRoot,
 } from "./lib/git.mjs";
 import { binaryAvailable, getProcessIdentity } from "./lib/process.mjs";
 import {
@@ -87,6 +87,7 @@ import {
   getCurrentSessionMarker,
   listJobs,
   patchJob,
+  recordJobOwner,
   JOB_RESERVATION_SUFFIX,
   resolveJobsDir,
   resolveJobLogFile,
@@ -550,14 +551,21 @@ function checkHooksStatus() {
   };
 }
 
-function ensureClaudeReady(cwd) {
-  const authStatus = getClaudeAuthStatus(cwd);
+function ensureClaudeReady(cwd, settingSources) {
+  const authStatus = getClaudeAuthStatus(cwd, settingSources ? { settingSources } : {});
   if (!authStatus.available) {
     throw new Error(
       "Claude Code CLI is not installed or is missing required runtime support. Install it, then rerun `$cc:setup`."
     );
   }
   if (!authStatus.loggedIn) {
+    if (settingSources) {
+      throw new Error(
+        "This run loads user-level settings only, because project settings were isolated or this is a branch review. " +
+          "Provider and auth settings that exist only in project or local settings, such as CLAUDE_CODE_USE_BEDROCK, ANTHROPIC_BASE_URL, or apiKeyHelper, must live in ~/.claude/settings.json or the environment. " +
+          "For a plain login, run `claude auth login` and retry."
+      );
+    }
     throw new Error(
       "Claude Code CLI is not authenticated. Run `claude auth login` and retry."
     );
@@ -681,24 +689,21 @@ async function handleSetup(argv) {
     pluginStateNextStep =
       "Restart Codex so the plugin-data writable roots take effect, then rerun `$cc:setup`.";
   };
-  const recordConfigureFailure = (error) => {
-    const message = error instanceof Error ? error.message : String(error);
-    pluginStateReady = false;
-    pluginStateDetail = `unable to configure plugin data roots: ${message}`;
-    pluginStateNextStep =
-      error?.code === "ENOENT"
-        ? "The Codex executable failed to start. Check that Codex is installed and runnable, then rerun `$cc:setup`."
-        : `Allow ${pluginDataRoots.join(", ")} under ` +
-          "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
-          "restart Codex, then rerun `$cc:setup`.";
-  };
   try {
     writableRootChanged = await ensureCodexWritableRoots(cwd, pluginDataRoots);
   } catch (error) {
     if (isCodexAppServerUnavailable(error)) {
-      pluginRootProbeError = error;
+      pluginRootProbeError = error instanceof Error ? error.message : String(error);
     } else {
-      recordConfigureFailure(error);
+      const message = error instanceof Error ? error.message : String(error);
+      pluginStateReady = false;
+      pluginStateDetail = `unable to configure plugin data roots: ${message}`;
+      pluginStateNextStep =
+        error?.code === "ENOENT"
+          ? "The Codex executable failed to start. Check that Codex is installed and runnable, then rerun `$cc:setup`."
+          : `Allow ${pluginDataRoots.join(", ")} under ` +
+            "`sandbox_workspace_write.writable_roots` in `~/.codex/config.toml`, " +
+            "restart Codex, then rerun `$cc:setup`.";
     }
   }
   if (writableRootChanged) {
@@ -720,9 +725,7 @@ async function handleSetup(argv) {
       if (pluginRootProbeError) {
         pluginStateDetail =
           "plugin data roots app-server check unavailable; direct plugin state access verified: " +
-          (pluginRootProbeError instanceof Error
-            ? pluginRootProbeError.message
-            : String(pluginRootProbeError));
+          pluginRootProbeError;
       }
     } catch (error) {
       recordPluginStateFailure(error);
@@ -783,13 +786,6 @@ function buildAdversarialReviewPrompt(context, focusText) {
   });
 }
 
-function reviewProjectSettings(repoRoot, target, isolation) {
-  if (target?.mode === "working-tree") {
-    return resolveProjectSettingsIsolation(repoRoot);
-  }
-  return { settingSources: isolation.settingSources, note: null };
-}
-
 function withProjectSettingsNote(rendered, note) {
   return note ? `${note}\n\n${rendered}` : rendered;
 }
@@ -814,8 +810,7 @@ function buildReviewPrompt(context) {
 // ---------------------------------------------------------------------------
 
 async function executeReviewRun(request) {
-  ensureClaudeReady(request.cwd);
-  ensureGitRepository(request.cwd);
+  const repoRoot = ensureGitRepository(request.cwd);
 
   // Sweep dead resources from previous crashed runs before allocating new ones.
   try { pruneStaleReviewWorktrees(request.cwd); } catch {}
@@ -828,17 +823,17 @@ async function executeReviewRun(request) {
   });
   const focusText = request.focusText?.trim() ?? "";
   const reviewName = request.reviewName ?? "Review";
+  const projectSettings = settingSourcesForRun(repoRoot, target.mode);
+  ensureClaudeReady(request.cwd, projectSettings.settingSources);
 
   if (reviewName === "Review") {
     // Standard review via Claude CLI — read-only sandbox + ephemeral worktree.
     const context = collectReviewContext(request.cwd, target);
     const prompt = buildReviewPrompt(context);
     let result;
-    let projectSettings = { note: null };
     const sandboxSettingsFile = createSandboxSettings("read-only");
     try {
-      const isolation = createReviewIsolation(request.cwd, target, { label: "review" });
-      projectSettings = reviewProjectSettings(request.cwd, target, isolation);
+      const isolation = createReviewIsolation(context.repoRoot, target, { label: "review" });
       try {
         const mcpConfigFile = createReviewMcpConfig(isolation.gitRoot);
         try {
@@ -904,13 +899,11 @@ async function executeReviewRun(request) {
   const prompt = buildAdversarialReviewPrompt(context, focusText);
   const schema = readOutputSchema(REVIEW_SCHEMA_PATH);
   let result;
-  let projectSettings = { note: null };
   const sandboxSettingsFile = createSandboxSettings("read-only");
   try {
     const isolation = createReviewIsolation(context.repoRoot, target, {
       label: "adversarial-review",
     });
-    projectSettings = reviewProjectSettings(context.repoRoot, target, isolation);
     try {
       const mcpConfigFile = createReviewMcpConfig(isolation.gitRoot);
       try {
@@ -1028,8 +1021,21 @@ function buildTaskRunMetadata({ prompt, resumeLast = false }) {
 }
 
 async function executeTaskRun(request) {
-  const workspaceRoot = resolveWorkspaceRoot(request.cwd);
-  ensureClaudeReady(request.cwd);
+  let repoRoot = null;
+  if (Object.hasOwn(request, "repoRoot")) {
+    repoRoot = request.repoRoot;
+  } else {
+    try {
+      repoRoot = tryRepoRoot(request.cwd);
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
+  const workspaceRoot = repoRoot ?? request.cwd;
+  const projectSettings = request.projectSettings ?? settingSourcesForRun(repoRoot, "task");
+  if (!request.claudeReady) {
+    ensureClaudeReady(request.cwd, projectSettings.settingSources);
+  }
 
   const taskMetadata = buildTaskRunMetadata({
     prompt: request.prompt,
@@ -1042,7 +1048,6 @@ async function executeTaskRun(request) {
   // Permission modes: dontAsk enforces allowedTools; bypassPermissions ignores them.
   const sandboxMode = request.write ? "workspace-write" : "read-only";
   const sandboxSettingsFile = createSandboxSettings(sandboxMode);
-  const projectSettings = resolveProjectSettingsIsolation(workspaceRoot);
 
   const claudeOptions = {
     model: request.model ?? undefined,
@@ -1251,6 +1256,15 @@ function spawnDetachedWorker(cwd, command, jobId, logFile) {
   }
 }
 
+function recordDetachedOwner(job, child) {
+  if (child.pid == null) return;
+  let ownerPidIdentity = null;
+  try {
+    ownerPidIdentity = getProcessIdentity(child.pid);
+  } catch {}
+  recordJobOwner(job.workspaceRoot, job.id, child.pid, ownerPidIdentity);
+}
+
 function enqueueBackgroundReview(cwd, job, request) {
   const { logFile } = createTrackedProgress(job);
   appendLogLine(logFile, "Queued for background execution.");
@@ -1266,16 +1280,7 @@ function enqueueBackgroundReview(cwd, job, request) {
   writeJobFile(job.workspaceRoot, job.id, queuedRecord);
 
   const child = spawnDetachedWorker(cwd, "review-worker", job.id, logFile);
-  if (child.pid != null) {
-    let pidIdentity = null;
-    try {
-      pidIdentity = getProcessIdentity(child.pid);
-    } catch {}
-    patchJob(job.workspaceRoot, job.id, {
-      pid: child.pid,
-      pidIdentity,
-    });
-  }
+  recordDetachedOwner(job, child);
 
   return {
     payload: {
@@ -1458,16 +1463,7 @@ function enqueueBackgroundTask(cwd, job, request) {
   writeJobFile(job.workspaceRoot, job.id, queuedRecord);
 
   const child = spawnDetachedWorker(cwd, "task-worker", job.id, logFile);
-  if (child.pid != null) {
-    let pidIdentity = null;
-    try {
-      pidIdentity = getProcessIdentity(child.pid);
-    } catch {}
-    patchJob(job.workspaceRoot, job.id, {
-      pid: child.pid,
-      pidIdentity,
-    });
-  }
+  recordDetachedOwner(job, child);
 
   return {
     payload: {
@@ -1590,12 +1586,11 @@ async function handleReviewCommand(argv, config) {
     Boolean(options.background)
   );
 
-  const requestedModel = resolveModel(options.model);
-  const resolvedModel = resolveDefaultModel(requestedModel);
-  const resolvedEffort = resolveConfiguredEffort(options.effort);
+  const resolvedModel = resolveConfiguredModel(options.model);
 
   await withReleasedReservation(workspaceRoot, explicitJobId, async () => {
     // Validate inside the reservation guard so failures do not leak markers.
+    const resolvedEffort = resolveConfiguredEffort(options.effort);
     config.validateRequest?.(target, focusText);
     assertDelegationAllowed(workspaceRoot, ownerSessionId, "review");
     const metadata = buildReviewJobMetadata(config.reviewName, target);
@@ -1692,8 +1687,7 @@ async function handleTask(argv) {
   const cwd = resolveCommandCwd(options);
   const workspaceRoot = resolveCommandWorkspace(options);
 
-  const requestedModel = resolveModel(options.model);
-  const model = resolveDefaultModel(requestedModel);
+  const model = resolveConfiguredModel(options.model);
   const effort = resolveConfiguredEffort(options.effort);
   const prompt = readTaskPrompt(cwd, options, positionals);
   const markViewedOnSuccess = resolveMarkViewedOnSuccess(
@@ -1711,7 +1705,14 @@ async function handleTask(argv) {
   if (!prompt && !resumeLast) {
     throw new Error("Provide a prompt, a prompt file, piped stdin, or use --resume.");
   }
-  ensureClaudeReady(cwd);
+  let taskRepoRoot = null;
+  try {
+    taskRepoRoot = tryRepoRoot(cwd);
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+  const taskProjectSettings = settingSourcesForRun(taskRepoRoot, "task");
+  ensureClaudeReady(cwd, taskProjectSettings.settingSources);
 
   const write = Boolean(options.write);
   const ownerSessionId = resolveOwnerSessionId(options["owner-session-id"]);
@@ -1781,7 +1782,10 @@ async function handleTask(argv) {
           resumeSessionId,
           onSpawn,
           jobId: job.id,
-          onProgress: progress
+          onProgress: progress,
+          repoRoot: taskRepoRoot,
+          projectSettings: taskProjectSettings,
+          claudeReady: true,
         }),
       {
         json: options.json,
@@ -2080,9 +2084,8 @@ async function handleCancel(argv) {
   const cwd = resolveCommandCwd(options);
   const reference = positionals[0] ?? "";
   const { workspaceRoot, job } = resolveCancelableJob(cwd, reference);
-  const existing = readStoredJob(workspaceRoot, job.id) ?? {};
 
-  // CAS: running/queued → cancelling
+  // CAS first, then read the kill target from the locked record.
   const transition = transitionJob(
     workspaceRoot,
     job.id,
@@ -2090,17 +2093,26 @@ async function handleCancel(argv) {
     "cancelling"
   );
   if (!transition.transitioned) {
+    const status = transition.previousStatus;
     outputCommandResult(
-      { jobId: job.id, status: job.status },
-      `Job ${job.id} is already ${job.status}.\n`,
+      { jobId: job.id, status },
+      `Job ${job.id} is already ${status}.\n`,
       options.json
     );
     return;
   }
 
-  // Cancel via process group kill with PID identity verification
-  const pid = existing.pid ?? job.pid;
-  const pidIdentity = existing.pidIdentity ?? null;
+  // pid is the claude group. With no claude yet, the owner is the kill target.
+  // Jobs from before ownerPid stored that process in pid.
+  const current = transition.job;
+  const claudePid = Number.isFinite(current.pid) && current.pid > 0 ? current.pid : null;
+  const ownerPid = Number.isFinite(current.ownerPid) && current.ownerPid > 0
+    ? current.ownerPid
+    : null;
+  const pid = claudePid ?? ownerPid;
+  const pidIdentity = claudePid != null
+    ? (current.pidIdentity ?? null)
+    : (current.ownerPidIdentity ?? null);
   /** @type {{ cancelled: boolean, note?: string }} */
   let cancelResult = { cancelled: true, note: "No PID to cancel" };
   const jobLogFile = resolveJobLogFile(workspaceRoot, job.id);
@@ -2133,6 +2145,8 @@ async function handleCancel(argv) {
       errorMessage: "Cancelled by user.",
       pid: null,
       pidIdentity: null,
+      ownerPid: null,
+      ownerPidIdentity: null,
     });
   } else {
     // cancel_failed: PRESERVE PID/PGID for manual cleanup

@@ -86,7 +86,7 @@ function formatElapsedDuration(startValue, endValue = null) {
   return `${seconds}s`;
 }
 
-const ACTIVE_STATUSES = new Set(["running", "cancelling"]);
+const ACTIVE_STATUSES = new Set(["queued", "running", "cancelling"]);
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "cancel_failed", "unknown"]);
 
 function inferJobPhase(job, progressPreview = []) {

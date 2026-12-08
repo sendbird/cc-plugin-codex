@@ -58,7 +58,14 @@ async function main() {
     return;
   }
 
-  if (args[0] === "auth" && args[1] === "status") {
+  const authAt = args.indexOf("auth");
+  if ((args[0] === "auth" || args[0] === "--setting-sources") && authAt !== -1 && args[authAt + 1] === "status") {
+    if (process.env.CLAUDE_AUTH_LOG) {
+      require("node:fs").appendFileSync(process.env.CLAUDE_AUTH_LOG, JSON.stringify(args) + "\\n");
+    }
+    if (process.env.CLAUDE_AUTH_STATUS_EXIT) {
+      process.exit(Number(process.env.CLAUDE_AUTH_STATUS_EXIT));
+    }
     process.stdout.write("authenticated\\n");
     return;
   }
@@ -1372,6 +1379,86 @@ rl.on("line", (line) => {
     }
   });
 
+  it("probes auth with the same setting sources the run will use", () => {
+    const testEnv = createTestEnvironment();
+    const authLog = path.join(testEnv.rootDir, "auth-log.ndjson");
+    const env = { ...testEnv.env, CLAUDE_AUTH_LOG: authLog };
+    delete env.ANTHROPIC_API_KEY;
+    const authArgs = () => {
+      const lines = fs.readFileSync(authLog, "utf8").trim().split("\n").filter(Boolean);
+      fs.rmSync(authLog, { force: true });
+      return lines.map((line) => JSON.parse(line));
+    };
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      seedWorkingTreeDiff(testEnv.workspaceDir);
+
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["auth", "status"]]);
+
+      fs.mkdirSync(path.join(testEnv.workspaceDir, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(testEnv.workspaceDir, ".claude", "settings.json"), "{}\n", "utf8");
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+
+      runCompanion(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "branch"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+
+      runCompanion(
+        ["task", "--cwd", testEnv.workspaceDir, "--quiet-progress", "auth sources delay=20"],
+        { env }
+      );
+      assert.deepEqual(authArgs(), [["--setting-sources", "user", "auth", "status"]]);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("explains a user-only auth failure separately from a plain login failure", () => {
+    const testEnv = createTestEnvironment();
+    const env = { ...testEnv.env, CLAUDE_AUTH_STATUS_EXIT: "1" };
+    delete env.ANTHROPIC_API_KEY;
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+
+      const branch = runCompanionExpectFailure(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "branch"],
+        { env }
+      );
+      assert.match(branch.stderr, /user-level settings only/);
+      assert.match(branch.stderr, /project settings were isolated or this is a branch review/);
+      assert.match(branch.stderr, /CLAUDE_CODE_USE_BEDROCK/);
+      assert.match(branch.stderr, /ANTHROPIC_BASE_URL/);
+      assert.match(branch.stderr, /apiKeyHelper/);
+      assert.match(branch.stderr, /~\/\.claude\/settings\.json/);
+      assert.match(branch.stderr, /claude auth login/);
+      assert.doesNotMatch(branch.stderr, /Claude Code CLI is not authenticated under/);
+
+      const workingTree = runCompanionExpectFailure(
+        ["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"],
+        { env }
+      );
+      assert.match(
+        workingTree.stderr,
+        /Claude Code CLI is not authenticated\. Run `claude auth login` and retry\./
+      );
+      assert.doesNotMatch(workingTree.stderr, /user-level settings only/);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
   it("refuses worktree reviews on a Claude CLI older than 2.1.281", () => {
     const testEnv = createTestEnvironment();
 
@@ -2305,9 +2392,9 @@ rl.on("line", (line) => {
       const storedJob = readStoredJobById(testEnv, launch.jobId);
       assert.ok(storedJob, "expected queued background job to be persisted");
       assert.equal(storedJob.status, "queued");
-      assert.equal(typeof storedJob.pid, "number");
-      assert.equal(typeof storedJob.pidIdentity, "string");
-      assert.ok(storedJob.pidIdentity.length > 0);
+      assert.equal(typeof storedJob.ownerPid, "number");
+      assert.equal(typeof storedJob.ownerPidIdentity, "string");
+      assert.ok(storedJob.ownerPidIdentity.length > 0);
 
       await waitForTerminalResult(testEnv, launch.jobId, sessionEnv);
     } finally {
@@ -2824,6 +2911,81 @@ rl.on("line", (line) => {
 
       assert.match(result.stderr, /Standard review does not support custom focus text/i);
       assert.equal(fs.existsSync(reservePath), false);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("releases a reserved review job id when effort is invalid", () => {
+    const testEnv = createTestEnvironment();
+    setupGitWorkspace(testEnv.workspaceDir);
+
+    try {
+      const reserved = runCompanionJson(
+        ["review-reserve-job", "--cwd", testEnv.workspaceDir, "--json"],
+        { env: testEnv.env }
+      );
+      const reservePath = reservationPathFor(testEnv, reserved.jobId);
+      assert.equal(fs.existsSync(reservePath), true);
+
+      const result = runCompanionExpectFailure(
+        [
+          "review",
+          "--cwd",
+          testEnv.workspaceDir,
+          "--scope",
+          "working-tree",
+          "--effort",
+          "ultra",
+          "--job-id",
+          reserved.jobId,
+        ],
+        { env: testEnv.env }
+      );
+
+      assert.match(result.stderr, /Unsupported effort "ultra"/);
+      assert.equal(fs.existsSync(reservePath), false);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("does not leave sandbox settings when project-settings isolation throws", () => {
+    const testEnv = createTestEnvironment();
+    setupGitWorkspace(testEnv.workspaceDir);
+    const shimDir = path.join(testEnv.rootDir, "git-shim");
+    fs.mkdirSync(shimDir);
+    const gitPath = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(
+      path.join(shimDir, "git"),
+      `#!/bin/sh\nif [ "$1" = "merge-base" ]; then\n  echo "fatal: Not a valid object name" >&2\n  exit 128\nfi\nexec ${JSON.stringify(gitPath)} "$@"\n`,
+      { mode: 0o755 }
+    );
+    const sandboxDir = path.join(
+      testEnv.homeDir,
+      ".codex",
+      "plugins",
+      "data",
+      "cc",
+      "runtime",
+      "sandbox"
+    );
+
+    try {
+      const result = runCompanionExpectFailure(
+        ["task", "--cwd", testEnv.workspaceDir, "inspect the tree"],
+        {
+          env: {
+            ...testEnv.env,
+            PATH: `${shimDir}${path.delimiter}${testEnv.env.PATH}`,
+          },
+        }
+      );
+      assert.match(result.stderr, /Not a valid object name/);
+      const left = fs.existsSync(sandboxDir)
+        ? fs.readdirSync(sandboxDir).filter((name) => name.startsWith("cc-sandbox-"))
+        : [];
+      assert.deepEqual(left, []);
     } finally {
       cleanupTestEnvironment(testEnv);
     }

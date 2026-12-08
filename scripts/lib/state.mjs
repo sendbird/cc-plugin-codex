@@ -21,6 +21,7 @@ import {
   LEGACY_PLUGIN_DATA_NAMESPACES,
   resolvePluginDataRoot,
   resolvePluginStateRoot,
+  canonicalPath,
   resolvePluginsDataRoot,
   samePath,
 } from "./codex-paths.mjs";
@@ -40,6 +41,19 @@ const TURN_BASELINE_FILE_PREFIX = "turn-baseline";
 const MAX_TERMINAL_JOBS_PER_SESSION = 100;
 export const MAX_STOP_REVIEW_HISTORY_ENTRIES = 200;
 const REAP_GRACE_MS = 2_000;
+// A queued job with no owner is still between spawn and the identity lookup.
+// 30s is past that window, and short of leaving rescue blocked. A known dead
+// owner keeps using REAP_GRACE_MS.
+const QUEUED_OWNERLESS_REAP_MS = 30_000;
+const TERMINAL_JOB_STATUSES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "cancel_failed",
+  "unknown",
+]);
+// An empty lock is the window between create and write. Do not steal it.
+const LOCK_WRITE_GRACE_MS = 2_000;
 const RESERVED_JOB_FILE_MAX_AGE_MS = 60 * 60 * 1000;
 export const JOB_RESERVATION_SUFFIX = ".reserve";
 export const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "cancelling"]);
@@ -78,14 +92,6 @@ function removeIfEmpty(dirPath) {
       fs.rmdirSync(dirPath);
     }
   } catch {}
-}
-
-function canonicalPath(candidate) {
-  try {
-    return fs.realpathSync.native(candidate);
-  } catch {
-    return path.resolve(candidate);
-  }
 }
 
 function mergeDirectory(sourceDir, destinationDir) {
@@ -436,7 +442,7 @@ function partitionJobsForRetention(jobs) {
   return { retained, pruned };
 }
 
-const REAPABLE_STATUSES = new Set(["running", "cancelling"]);
+const REAPABLE_STATUSES = new Set(["queued", "running", "cancelling"]);
 
 function mostRecentJobTimestamp(job) {
   const candidates = [job.updatedAt, job.startedAt, job.createdAt]
@@ -453,64 +459,139 @@ function isWithinReapGracePeriod(job, now = Date.now()) {
   return Number.isFinite(timestamp) && now - timestamp < REAP_GRACE_MS;
 }
 
+function positivePid(pid) {
+  return Number.isFinite(pid) && pid > 0 ? pid : null;
+}
+
+// ownerPid is the process that writes the terminal record. Jobs written before
+// that field existed stored the same process in pid.
+function jobOwner(job) {
+  const ownerPid = positivePid(job.ownerPid);
+  if (ownerPid) {
+    return { pid: ownerPid, identity: job.ownerPidIdentity || null };
+  }
+  const pid = positivePid(job.pid);
+  if (pid) return { pid, identity: job.pidIdentity || null };
+  return null;
+}
+
+function ownerStillLive(owner) {
+  if (!isProcessAlive(owner.pid)) return false;
+  // A null identity is not a mismatch. Match the pid, as the reaper always has.
+  if (!owner.identity) return true;
+  return validateProcessIdentity(owner.pid, owner.identity);
+}
+
+function withinOwnerlessQueueWindow(job, now = Date.now()) {
+  const timestamp = mostRecentJobTimestamp(job);
+  return Number.isFinite(timestamp) && now - timestamp < QUEUED_OWNERLESS_REAP_MS;
+}
+
 /**
- * Detect zombie jobs whose PID has died and auto-transition them to "failed".
+ * Detect zombie jobs whose owner has died and auto-transition them to "failed".
  * Called from listJobs() so every job-reading path benefits automatically.
+ * A live owner is still finalizing, even when its claude pid has already exited.
  */
 export function reapStaleJobs(cwd, jobs) {
   return jobs.map((job) => {
-    if (!REAPABLE_STATUSES.has(job.status) || !job.pid) return job;
-    if (isWithinReapGracePeriod(job)) return job;
+    if (!REAPABLE_STATUSES.has(job.status)) return job;
+    const owner = jobOwner(job);
+    if (!owner) {
+      if (job.status !== "queued" || withinOwnerlessQueueWindow(job)) return job;
+    } else if (isWithinReapGracePeriod(job) || ownerStillLive(owner)) {
+      return job;
+    }
 
-    // Use pidIdentity if available (PID-reuse safe), otherwise fall back to isProcessAlive
-    const alive = job.pidIdentity
-      ? validateProcessIdentity(job.pid, job.pidIdentity)
-      : isProcessAlive(job.pid);
-    if (alive) return job;
-
-    // Process is dead — transition to failed via CAS
+    const errorMessage = owner
+      ? `Process ${owner.pid} died without completing. Auto-reaped.`
+      : "Queued job had no live owner. Auto-reaped.";
     try {
       const transitioned = transitionJob(cwd, job.id, [job.status], "failed", {
-        errorMessage: `Process ${job.pid} died without completing. Auto-reaped.`,
+        errorMessage,
         completedAt: nowIso(),
         pid: null,
         pidIdentity: null,
+        ownerPid: null,
+        ownerPidIdentity: null,
         phase: "failed",
       });
       if (transitioned.transitioned) {
         return readJobFile(cwd, job.id) ?? job;
       }
-      // CAS miss — another actor already transitioned; re-read current state
       return readJobFile(cwd, job.id) ?? job;
     } catch {
-      return job; // Reaper failure is non-fatal — return original
+      return job;
     }
   });
 }
 
+function withJobLock(cwd, jobId, fn) {
+  const jobFile = resolveJobFile(cwd, jobId);
+  const lockFile = `${jobFile}.lock`;
+  fs.mkdirSync(path.dirname(jobFile), { recursive: true, mode: 0o700 });
+  const fd = acquireJobLock(lockFile);
+  try {
+    return fn(jobFile);
+  } finally {
+    releaseJobLock(lockFile, fd);
+  }
+}
+
+function readJobRecord(jobFile) {
+  try {
+    return JSON.parse(fs.readFileSync(jobFile, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 export function upsertJob(cwd, jobPatch) {
-  const existing = jobPatch.id ? readJobFile(cwd, jobPatch.id) : null;
-  const timestamp = nowIso();
-  const job = existing
-    ? { ...existing, ...jobPatch, updatedAt: timestamp }
-    : { createdAt: timestamp, updatedAt: timestamp, ...jobPatch };
-  writeJobFile(cwd, job.id, job);
-  return job;
+  return withJobLock(cwd, jobPatch.id, (jobFile) => {
+    const existing = readJobRecord(jobFile);
+    const timestamp = nowIso();
+    const job = existing
+      ? { ...existing, ...jobPatch, updatedAt: timestamp }
+      : { createdAt: timestamp, updatedAt: timestamp, ...jobPatch };
+    writeAtomic(jobFile, job);
+    return job;
+  });
 }
 
 export function patchJob(cwd, jobId, patch) {
-  const existing = readJobFile(cwd, jobId);
-  if (!existing) {
-    return null;
-  }
-  const next = {
-    ...existing,
-    ...patch,
-    id: jobId,
-    updatedAt: nowIso(),
-  };
-  writeJobFile(cwd, jobId, next);
-  return next;
+  return withJobLock(cwd, jobId, (jobFile) => {
+    const existing = readJobRecord(jobFile);
+    if (!existing) {
+      return null;
+    }
+    const next = {
+      ...existing,
+      ...patch,
+      id: jobId,
+      updatedAt: nowIso(),
+    };
+    writeAtomic(jobFile, next);
+    return next;
+  });
+}
+
+// Records the detached worker once. Never touches the claude kill target, and
+// never rewrites a terminal job or an owner that is already set.
+export function recordJobOwner(cwd, jobId, ownerPid, ownerPidIdentity = null) {
+  return withJobLock(cwd, jobId, (jobFile) => {
+    const existing = readJobRecord(jobFile);
+    if (!existing) return null;
+    if (TERMINAL_JOB_STATUSES.has(existing.status) || existing.ownerPid != null) {
+      return existing;
+    }
+    const next = {
+      ...existing,
+      ownerPid,
+      ownerPidIdentity,
+      updatedAt: nowIso(),
+    };
+    writeAtomic(jobFile, next);
+    return next;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -535,46 +616,61 @@ function sleepSync(ms) {
   }
 }
 
-function recoverStaleLock(lockFile) {
+// This process's start identity never changes. Failures are not cached.
+let ownProcessIdentityCache;
+function ownProcessIdentity() {
+  if (ownProcessIdentityCache !== undefined) return ownProcessIdentityCache;
+  try {
+    ownProcessIdentityCache = getProcessIdentity(process.pid);
+  } catch {
+    return null;
+  }
+  return ownProcessIdentityCache;
+}
+
+function recoverStaleLock(lockFile, seenHolders) {
   if (!fs.existsSync(lockFile)) {
+    seenHolders?.clear();
     return;
   }
   try {
     const lockData = JSON.parse(fs.readFileSync(lockFile, "utf8"));
-    const ownerMatch = validateProcessIdentity(lockData.pid, lockData.identity);
+    const holderKey = `${lockData.pid}\0${lockData.identity}`;
+    if (seenHolders?.has(holderKey)) return;
+    const identityOk = lockData.identity == null
+      || validateProcessIdentity(lockData.pid, lockData.identity);
+    const ownerMatch = isProcessAlive(lockData.pid) && identityOk;
     if (!ownerMatch) {
+      // ponytail: unlink is check-then-act; two contenders can remove the same stale lock. A lock owner token if that race shows up.
       fs.unlinkSync(lockFile);
+      seenHolders?.clear();
+      return;
     }
+    seenHolders?.add(holderKey);
   } catch {
     try {
+      const age = Date.now() - fs.statSync(lockFile).mtimeMs;
+      if (Number.isFinite(age) && age < LOCK_WRITE_GRACE_MS) return;
       fs.unlinkSync(lockFile);
+      seenHolders?.clear();
     } catch {}
   }
 }
 
-function writeLockOwnership(lockFile) {
-  let myIdentity = null;
-  try {
-    myIdentity = getProcessIdentity(process.pid);
-  } catch {}
-  fs.writeFileSync(
-    lockFile,
-    JSON.stringify({
-      pid: process.pid,
-      identity: myIdentity,
-      timestamp: Date.now(),
-    }),
-    { mode: 0o600 }
-  );
-}
-
 function acquireJobLock(lockFile) {
+  // Identity is resolved before the file exists, so the create/write window
+  // does not include a `ps` or `powershell.exe` spawn.
+  const payload = Buffer.from(JSON.stringify({
+    pid: process.pid,
+    identity: ownProcessIdentity(),
+    timestamp: Date.now(),
+  }));
+  const seenHolders = new Set();
   for (let attempt = 0; attempt < CAS_MAX_RETRIES; attempt++) {
-    recoverStaleLock(lockFile);
+    recoverStaleLock(lockFile, seenHolders);
+    let fd;
     try {
-      const fd = fs.openSync(lockFile, "wx");
-      writeLockOwnership(lockFile);
-      return fd;
+      fd = fs.openSync(lockFile, "wx", 0o600);
     } catch (err) {
       if (err.code === "EEXIST" && attempt < CAS_MAX_RETRIES - 1) {
         const delay =
@@ -584,6 +680,13 @@ function acquireJobLock(lockFile) {
       }
       throw err;
     }
+    try {
+      fs.writeFileSync(fd, payload);
+    } catch (err) {
+      try { fs.closeSync(fd); } catch {}
+      throw err;
+    }
+    return fd;
   }
   return null;
 }
@@ -668,14 +771,10 @@ export function casJobStatus(cwd, jobId, expected, next, extra = {}) {
 }
 
 export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
-  const jobFile = resolveJobFile(cwd, jobId);
-  const lockFile = jobFile + ".lock";
   const expectedList = Array.isArray(expectedStatuses)
     ? expectedStatuses
     : [expectedStatuses];
-  const fd = acquireJobLock(lockFile);
-
-  try {
+  return withJobLock(cwd, jobId, (jobFile) => {
     const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
     if (!expectedList.includes(job.status)) {
       return {
@@ -685,10 +784,11 @@ export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
       };
     }
 
+    const fields = typeof extra === "function" ? extra(job) : extra;
     const updatedJob = {
       ...job,
       status: next,
-      ...extra,
+      ...fields,
       updatedAt: nowIso(),
     };
     writeAtomic(jobFile, updatedJob);
@@ -697,9 +797,7 @@ export function transitionJob(cwd, jobId, expectedStatuses, next, extra = {}) {
       previousStatus: job.status,
       job: updatedJob,
     };
-  } finally {
-    releaseJobLock(lockFile, fd);
-  }
+  });
 }
 
 // ---------------------------------------------------------------------------

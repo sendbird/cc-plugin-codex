@@ -121,7 +121,11 @@ if (args[0] === "--version") {
   process.exit(0);
 }
 
-if (args[0] === "auth" && args[1] === "status") {
+const authAt = args.indexOf("auth");
+if (authAt !== -1 && args[authAt + 1] === "status") {
+  if (process.env.CLAUDE_AUTH_STATUS_EXIT) {
+    process.exit(Number(process.env.CLAUDE_AUTH_STATUS_EXIT));
+  }
   process.stdout.write("authenticated\\n");
   process.exit(0);
 }
@@ -149,6 +153,24 @@ function initGitRepo(workspaceDir) {
   fs.writeFileSync(path.join(workspaceDir, "tracked.txt"), "base\n", "utf8");
   runGitChecked(["add", "tracked.txt"], workspaceDir);
   runGitChecked(["commit", "-m", "init"], workspaceDir);
+}
+
+function leaveUnmergedIndex(workspaceDir) {
+  const base = spawnSync("git", ["branch", "--show-current"], {
+    cwd: workspaceDir,
+    encoding: "utf8",
+  }).stdout.trim();
+  runGitChecked(["checkout", "-b", "side"], workspaceDir);
+  fs.writeFileSync(path.join(workspaceDir, "tracked.txt"), "side\n", "utf8");
+  runGitChecked(["commit", "-am", "side"], workspaceDir);
+  runGitChecked(["checkout", base], workspaceDir);
+  fs.writeFileSync(path.join(workspaceDir, "tracked.txt"), "main\n", "utf8");
+  runGitChecked(["commit", "-am", "main"], workspaceDir);
+  const merge = spawnSync("git", ["merge", "side"], {
+    cwd: workspaceDir,
+    encoding: "utf8",
+  });
+  assert.notEqual(merge.status, 0, "expected an unmerged index");
 }
 
 function createHookEnvironment(options = {}) {
@@ -443,6 +465,7 @@ describe("hooks", () => {
             ...testEnv.env,
             CLAUDE_ARGS_FILE: argsFile,
             CLAUDE_VERSION_OUTPUT: versionOutput,
+            CLAUDE_AUTH_STATUS_EXIT: "1",
           }
         );
 
@@ -450,12 +473,12 @@ describe("hooks", () => {
         assert.equal(result.stdout.trim(), "", versionOutput);
         assert.match(result.stderr, /this turn was not blocked/, versionOutput);
         assert.match(result.stderr, /Update Claude Code/, versionOutput);
+        assert.doesNotMatch(result.stderr, /not authenticated/, versionOutput);
         const snapshot = readStopReviewSnapshot(testEnv);
         assert.equal(snapshot.status, "skipped_claude_version", versionOutput);
         assert.equal(snapshot.claudeInvoked, false, versionOutput);
         const claudeArgs = JSON.parse(fs.readFileSync(argsFile, "utf8"));
-        assert.equal(claudeArgs.includes("-p"), false, versionOutput);
-        assert.equal(claudeArgs.includes("--setting-sources"), false, versionOutput);
+        assert.deepEqual(claudeArgs, ["--version"], versionOutput);
       } finally {
         cleanupHookEnvironment(testEnv);
       }
@@ -498,7 +521,7 @@ describe("hooks", () => {
     }
   });
 
-  it("stop-review hook blocks when the configured effort is invalid", () => {
+  it("stop-review hook skips when the configured effort is invalid", () => {
     const testEnv = createHookEnvironment();
 
     try {
@@ -509,6 +532,7 @@ describe("hooks", () => {
         JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
         "utf8"
       );
+      const argsFile = path.join(testEnv.rootDir, "claude-args.json");
       const result = runHook(
         STOP_HOOK,
         [],
@@ -519,12 +543,57 @@ describe("hooks", () => {
         {
           ...testEnv.env,
           CC_PLUGIN_CODEX_DEFAULT_EFFORT: "ultra",
+          CLAUDE_ARGS_FILE: argsFile,
         }
       );
 
-      const payload = JSON.parse(result.stdout);
-      assert.equal(payload.decision, "block");
-      assert.match(payload.reason ?? "", /Unsupported effort "ultra"/);
+      assert.equal(result.stdout.trim(), "");
+      assert.match(result.stderr, /Unsupported effort "ultra"/);
+      assert.match(result.stderr, /did not block/);
+      const snapshot = readStopReviewSnapshot(testEnv);
+      assert.equal(snapshot.status, "skipped_invalid_effort");
+      assert.equal(snapshot.claudeInvoked, false);
+      const claudeArgs = JSON.parse(fs.readFileSync(argsFile, "utf8"));
+      assert.equal(claudeArgs.includes("-p"), false);
+    } finally {
+      cleanupHookEnvironment(testEnv);
+    }
+  });
+
+  it("stop-review hook probes auth with user setting sources and skips when that probe fails", () => {
+    const testEnv = createHookEnvironment();
+
+    try {
+      const stateDir = stateDirFor(testEnv.homeDir, testEnv.workspaceDir);
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(stateDir, "config.json"),
+        JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
+        "utf8"
+      );
+      const argsFile = path.join(testEnv.rootDir, "claude-args.json");
+      const result = runHook(
+        STOP_HOOK,
+        [],
+        {
+          cwd: testEnv.workspaceDir,
+          last_assistant_message: "review me",
+        },
+        {
+          ...testEnv.env,
+          CLAUDE_AUTH_STATUS_EXIT: "1",
+          CLAUDE_ARGS_FILE: argsFile,
+        }
+      );
+
+      assert.equal(result.stdout.trim(), "");
+      assert.match(result.stderr, /setting-sources user/);
+      assert.match(result.stderr, /user settings or the environment/);
+      const snapshot = readStopReviewSnapshot(testEnv);
+      assert.equal(snapshot.status, "skipped_claude_not_ready");
+      assert.equal(snapshot.claudeInvoked, false);
+      const claudeArgs = JSON.parse(fs.readFileSync(argsFile, "utf8"));
+      assert.deepEqual(claudeArgs, ["--setting-sources", "user", "auth", "status"]);
     } finally {
       cleanupHookEnvironment(testEnv);
     }
@@ -727,6 +796,88 @@ describe("hooks", () => {
 
       const snapshot = readStopReviewSnapshot(testEnv);
       assert.equal(snapshot.status, "skipped_no_turn_baseline");
+      assert.equal(snapshot.claudeInvoked, false);
+    } finally {
+      cleanupHookEnvironment(testEnv);
+    }
+  });
+
+  it("stop-review hook skips instead of blocking when git is not installed", () => {
+    const testEnv = createHookEnvironment();
+    const nogit = fs.mkdtempSync(path.join(os.tmpdir(), "claude-hooks-nogit-"));
+    try {
+      const stateDir = stateDirFor(testEnv.homeDir, testEnv.workspaceDir);
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(stateDir, "config.json"),
+        JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
+        "utf8"
+      );
+      writeTurnBaselineSnapshot(testEnv, "hook-session", { signature: "stale-baseline" });
+      fs.symlinkSync(process.execPath, path.join(nogit, "node"));
+      fs.symlinkSync(path.join(testEnv.rootDir, "bin", "claude"), path.join(nogit, "claude"));
+      const argsFile = path.join(testEnv.rootDir, "claude-args.json");
+      const result = runHook(
+        STOP_HOOK,
+        [],
+        {
+          cwd: testEnv.workspaceDir,
+          session_id: "hook-session",
+          last_assistant_message: "review me",
+        },
+        {
+          ...testEnv.env,
+          PATH: nogit,
+          CLAUDE_ARGS_FILE: argsFile,
+        }
+      );
+
+      assert.equal(result.stdout.trim(), "");
+      assert.match(result.stderr, /git is not installed/);
+      assert.match(result.stderr, /was not blocked/);
+      assert.equal(fs.existsSync(argsFile), false);
+      const snapshot = readStopReviewSnapshot(testEnv);
+      assert.equal(snapshot.status, "skipped_git_unavailable");
+      assert.equal(snapshot.claudeInvoked, false);
+    } finally {
+      cleanupHookEnvironment(testEnv);
+      fs.rmSync(nogit, { recursive: true, force: true });
+    }
+  });
+
+  it("stop-review hook skips when the turn fingerprint cannot be read", () => {
+    const testEnv = createHookEnvironment();
+    try {
+      const stateDir = stateDirFor(testEnv.homeDir, testEnv.workspaceDir);
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(stateDir, "config.json"),
+        JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
+        "utf8"
+      );
+      writeTurnBaselineSnapshot(testEnv, "hook-session", { signature: "stale-baseline" });
+      leaveUnmergedIndex(testEnv.workspaceDir);
+      const argsFile = path.join(testEnv.rootDir, "claude-args.json");
+      const result = runHook(
+        STOP_HOOK,
+        [],
+        {
+          cwd: testEnv.workspaceDir,
+          session_id: "hook-session",
+          last_assistant_message: "review me",
+        },
+        {
+          ...testEnv.env,
+          CLAUDE_ARGS_FILE: argsFile,
+        }
+      );
+
+      assert.equal(result.stdout.trim(), "");
+      assert.match(result.stderr, /could not be delimited/);
+      assert.match(result.stderr, /was not blocked/);
+      assert.equal(fs.existsSync(argsFile), false);
+      const snapshot = readStopReviewSnapshot(testEnv);
+      assert.equal(snapshot.status, "skipped_turn_not_delimited");
       assert.equal(snapshot.claudeInvoked, false);
     } finally {
       cleanupHookEnvironment(testEnv);

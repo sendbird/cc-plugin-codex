@@ -15,52 +15,97 @@ const MAX_INLINE_REVIEW_DIFF_BYTES = 64 * 1024;
 const REVIEW_DIFF_READ_MAX_BUFFER = MAX_INLINE_REVIEW_DIFF_BYTES + 8 * 1024;
 const HASH_OBJECT_BATCH_SIZE = 128;
 
-function git(cwd, args, options = {}) {
+export function git(cwd, args, options = {}) {
   return runCommand("git", args, { cwd, ...options });
 }
 
-function gitChecked(cwd, args, options = {}) {
+export function gitChecked(cwd, args, options = {}) {
   return runCommandChecked("git", args, { cwd, ...options });
 }
 
-export function ensureGitRepository(cwd) {
+// Null when this directory is not a repository. A missing git binary throws
+// ENOENT so callers can decide whether that means "not a repository".
+export function tryRepoRoot(cwd) {
   const result = git(cwd, ["rev-parse", "--show-toplevel"]);
-  const errorCode = result.error && "code" in result.error ? result.error.code : null;
-  if (errorCode === "ENOENT") {
-    throw new Error("git is not installed. Install Git and retry.");
+  if (result.error) throw result.error;
+  if (result.status !== 0) return null;
+  return result.stdout.trim() || null;
+}
+
+export function ensureGitRepository(cwd) {
+  try {
+    const root = tryRepoRoot(cwd);
+    if (!root) {
+      throw new Error("This command must run inside a Git repository.");
+    }
+    return root;
+  } catch (error) {
+    if (error?.code === "ENOENT") {
+      throw new Error("git is not installed. Install Git and retry.");
+    }
+    throw error;
   }
-  if (result.status !== 0) {
-    throw new Error("This command must run inside a Git repository.");
-  }
-  return result.stdout.trim();
 }
 
 export function getRepoRoot(cwd) {
+  const root = tryRepoRoot(cwd);
+  if (root) return root;
   return gitChecked(cwd, ["rev-parse", "--show-toplevel"]).stdout.trim();
 }
 
-export function detectDefaultBranch(cwd) {
+const DEFAULT_BRANCH_CANDIDATES = ["main", "master", "trunk"];
+const ORIGIN_HEAD_PREFIX = "refs/remotes/origin/";
+
+function commitRefExists(cwd, ref) {
+  const result = git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  if (result.error) throw result.error;
+  return result.status === 0;
+}
+
+// Local name when that commit exists, otherwise origin/<name>. A slashed
+// origin/HEAD name such as release/main is still origin/release/main.
+function verifiedCommitish(cwd, name) {
+  if (commitRefExists(cwd, name)) return name;
+  const remote = `origin/${name}`;
+  if (commitRefExists(cwd, remote)) return remote;
+  return null;
+}
+
+/**
+ * Verified default branch, or null. `ref` is the commit-ish (local name, else
+ * `origin/<name>`). `label` is the note name: the origin/HEAD short name, or
+ * the fallback ref itself (`origin/main` stays `origin/main`).
+ */
+export function readDefaultBranch(cwd) {
   const symbolic = git(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
-  if (symbolic.status === 0) {
+  if (!symbolic.error && symbolic.status === 0) {
     const remoteHead = symbolic.stdout.trim();
-    if (remoteHead.startsWith("refs/remotes/origin/")) {
-      return remoteHead.replace("refs/remotes/origin/", "");
+    if (remoteHead.startsWith(ORIGIN_HEAD_PREFIX)) {
+      const label = remoteHead.slice(ORIGIN_HEAD_PREFIX.length);
+      const ref = verifiedCommitish(cwd, label);
+      // A dangling origin/HEAD is not a default branch. Fall through to
+      // main/master/trunk instead of reporting that none exists.
+      if (ref) return { ref, label };
     }
   }
 
-  const candidates = ["main", "master", "trunk"];
-  for (const candidate of candidates) {
-    const local = git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`]);
-    if (local.status === 0) {
-      return candidate;
-    }
-    const remote = git(cwd, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${candidate}`]);
-    if (remote.status === 0) {
-      return `origin/${candidate}`;
-    }
+  for (const candidate of DEFAULT_BRANCH_CANDIDATES) {
+    const ref = verifiedCommitish(cwd, candidate);
+    if (ref) return { ref, label: ref };
   }
+  return null;
+}
 
-  throw new Error("Unable to detect the repository default branch. Pass --base <ref> or use --scope working-tree.");
+export function findDefaultBranch(cwd) {
+  return readDefaultBranch(cwd)?.ref ?? null;
+}
+
+export function detectDefaultBranch(cwd) {
+  const ref = findDefaultBranch(cwd);
+  if (!ref) {
+    throw new Error("Unable to detect the repository default branch. Pass --base <ref> or use --scope working-tree.");
+  }
+  return ref;
 }
 
 export function getCurrentBranch(cwd) {

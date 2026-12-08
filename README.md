@@ -152,15 +152,18 @@ Scope `auto` (the default) inspects `git status` and chooses between working-tre
 
 A branch review runs in a worktree of the commit under review and always passes `--setting-sources user`. It does not load that commit's hooks, `env`, `.claude/rules`, `CLAUDE.md`, or `AGENTS.md`. Project deny rules do not apply there. User settings, managed settings, and the review's own `--settings` file still do. Branch reviews need Claude Code 2.1.281 or later.
 
-The turn-end review gate always passes `--setting-sources user`. A checkout alone can fire it. If Claude Code is older than 2.1.281, or `claude --version` cannot be read as a release version, the gate skips and does not block the turn.
+The turn-end review gate always passes `--setting-sources user`. A checkout alone can fire it. If Claude Code is older than 2.1.281, or `claude --version` cannot be read as a release version, the gate skips before the auth probe and does not block the turn. If `git` is not installed, the gate skips and does not block the turn. If the turn's working tree cannot be delimited, the gate skips that turn and does not block it. An old CLI is not reported as signed out. An invalid `CC_PLUGIN_CODEX_DEFAULT_EFFORT` also skips with a note and does not block the turn. The gate's auth probe is `claude --setting-sources user auth status` (on Claude Code 2.1.339, `--setting-sources` is accepted only before the subcommand). Provider and auth settings that exist only in project or local settings, such as `env.CLAUDE_CODE_USE_BEDROCK`, `env.ANTHROPIC_BASE_URL`, or `apiKeyHelper`, are not visible to that probe or to a run that passes `--setting-sources user`. Put them in user settings or the process environment. Otherwise the gate skips instead of blocking every turn.
 
-A working-tree review, an adversarial working-tree review, and rescue (including the default `--write` mode) pass `--setting-sources user` only when project config differs from `merge-base(HEAD, <default branch>)`. The compared files are `.claude/**`, `.mcp.json`, and `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md`, at any depth. The comparison includes staged changes, unstaged changes, and untracked files that are not ignored, and it uses the repository toplevel even when the command starts in a subdirectory. A clean checkout of another branch is included, because it differs from that merge-base. A branch that is only behind the default branch is not. A checkout that shares no history with the default branch is isolated. The command prints one line naming the changed paths, capped at a few, or naming that missing history. Claude Code older than 2.1.281 is refused in that case, and the changed settings are not loaded. If no default branch can be detected, project settings load as they do today.
+A working-tree review, an adversarial working-tree review, and rescue (including the default `--write` mode) pass `--setting-sources user` only when project config differs from `merge-base(HEAD, <default branch>)`. The compared files are `.claude/**`, `.mcp.json`, and `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md`, at any depth. Names match case-insensitively, and a `.claude` path counts even when it is the whole entry, such as a symlink to another directory. The comparison includes staged changes, unstaged changes, and untracked files that are not ignored, and it uses the repository toplevel even when the command starts in a subdirectory. A clean checkout of another branch is included, because it differs from that merge-base. A branch that is only behind the default branch is not. A checkout that shares no history with the default branch is isolated. That is merge-base exit 1 only. A missing local branch name is resolved as `origin/<name>` before the comparison, including a name that contains a slash, such as `release/main`. A dangling `origin/HEAD` falls through to `main`, `master`, or `trunk`. A checkout with no commits yet is compared to the empty tree, so any project config there is isolated. An untracked directory entry is matched after its trailing slash is removed, so an untracked `.claude/` repository is isolated. A tracked project-config symlink counts when a changed path is that symlink's target inside the repository. The comparison is case-insensitive. The symlink does not isolate the review by itself. The command prints one line naming the changed paths, capped at a few, or naming that missing history. Claude Code older than 2.1.281 is refused in that case, and the changed settings are not loaded. If no default branch can be detected, or git is not installed, project settings load as they do today.
 
 Known limits:
 
 - A hook in the trusted base settings that runs a script the branch modified (for example `npm run lint`) still runs that script.
 - A malicious default branch is not covered.
 - A long-lived branch whose `CLAUDE.md` differs from the default branch gets isolated.
+- An unchanged `CLAUDE.md` can `@path`-import a file the change edits. Those imports are not resolved, so that edit does not isolate the review.
+- An untracked nested git repository under any other directory name, such as `sub/`, is not searched. `sub/CLAUDE.md` inside it is not seen.
+- A tracked project-config symlink that points outside the repository is not followed. An edit to that outside target does not isolate the review.
 
 In foreground, review returns the result directly. In background, the plugin uses a Codex built-in subagent, tracks the review as a job, and nudges you to open the result when it completes.
 
@@ -265,7 +268,7 @@ All review and rescue commands support `--background`. Background jobs are track
    The nudge is intentionally just a pointer. The actual stored result still opens through `$cc:result`.
 4. **Unread-result fallback** — when you submit your next prompt after a finished unread job, Codex can remind you that a result is waiting and point you to `$cc:status` / `$cc:result`.
 5. **Session ownership** — jobs stay attached to the user-facing parent Codex session even when a built-in rescue/review child does the actual work, so plain `$cc:status`, `$cc:result`, and resume-candidate detection still follow the parent thread.
-6. **Cleanup on exit** — when your Codex session ends, any still-running detached jobs are terminated via PID identity validation, and stale reserved job markers are cleaned up over time.
+6. **Cleanup on exit** — when your Codex session ends, detached jobs keep running. Session end only reaps jobs whose owner is already dead, and stale reserved job markers are cleaned up over time.
 
 **Typical background flow:**
 
@@ -292,7 +295,7 @@ The review gate is an **optional turn-end hook**. When enabled, Codex runs a Cla
 **Caveats:**
 
 - **Disabled by default.** Enable with `$cc:setup --enable-review-gate`.
-- **Uses your Claude Code defaults.** The gate does not pass `--model` or `--effort`; set your preferred default in Claude Code if you want the gate to use a specific model or effort level.
+- **Uses the launch environment.** The gate passes `--model` and `--effort` from `CC_PLUGIN_CODEX_DEFAULT_MODEL` and `CC_PLUGIN_CODEX_DEFAULT_EFFORT` when those variables are set on the Codex process. With neither set, it adds neither flag.
 - **Token cost.** Every edit-producing turn can trigger a Claude invocation. This can drain usage limits quickly in active coding sessions.
 - **15-minute timeout.** The gate has a hard timeout. If Claude doesn't respond, the turn remains blocked and the error points you to a manual review.
 - **Skip-on-no-edits.** The gate computes a working-tree fingerprint baseline and skips review when the last Codex turn made no net edits.
@@ -315,7 +318,7 @@ The review gate is an **optional turn-end hook**. When enabled, Codex runs a Cla
 
 - **Smart review gate** — fingerprints the working tree and skips turn-end review when the last Codex turn made no net edits, avoiding unnecessary token spend.
 - **Nested-session awareness** — suppresses turn-end review and unread-result prompts in child runs, keeping interactive hooks attached to the user-facing thread only.
-- **Tracked job ownership** — background jobs track unread/viewed state and session ownership, with safe PID-validated cleanup on session exit.
+- **Tracked job ownership** — background jobs track unread/viewed state and session ownership. Session end reaps an owner that is already dead and does not kill a live detached job.
 - **Built-in background notify** — rescue and review flows can now wake the parent thread and point directly to `$cc:result <job-id>` instead of relying only on later polling.
 - **Unread-result nudges** — completed background jobs are still surfaced in your next prompt as a reliable fallback.
 - **Idempotent installer** — installs through Codex's marketplace/cache path and enables native hook feature gates. Safe to re-run for updates.
@@ -424,7 +427,7 @@ $cc:review --scope working-tree
 Disable it: `$cc:setup --disable-review-gate`. The gate can fire after every edit-producing turn, which adds up.
 
 **Background jobs not cleaned up**
-Jobs are terminated when the Codex session that owns them exits. If a session crashes without cleanup, use `$cc:status` and `$cc:cancel <job-id>` to clean up any leftovers.
+Session end does not terminate live jobs. Detached jobs keep running. `$cc:status` reaps a job whose owner is already dead, and `$cc:cancel <job-id>` stops one that is still running.
 
 ## License
 

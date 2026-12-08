@@ -12,6 +12,7 @@ import {
   resolveModel,
   resolveEffort,
   resolveConfiguredEffort,
+  resolveConfiguredModel,
   resolveDefaultModel,
   resolveClaudeBin,
   buildArgs,
@@ -449,6 +450,56 @@ describe("cancelClaudeProcess", () => {
       options: { platform: "win32" },
     });
   });
+
+  it("returns cancel_failed details when Windows termination throws", async () => {
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "win32",
+      validateProcessIdentityImpl: () => true,
+      terminateProcessTreeImpl: () => {
+        throw new Error("taskkill access denied");
+      },
+    });
+
+    assert.deepEqual(result, {
+      cancelled: false,
+      note: "taskkill access denied",
+    });
+  });
+
+  it("does not treat EPERM as a dead process group", async () => {
+    const denied = Object.assign(new Error("denied"), { code: "EPERM" });
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      validateProcessIdentityImpl: () => true,
+      killImpl: () => {
+        throw denied;
+      },
+    });
+    assert.deepEqual(result, {
+      cancelled: false,
+      note: "Operation not permitted",
+    });
+  });
+
+  it("falls back to a direct kill when the process group signal is denied", async () => {
+    const calls = [];
+    const result = await cancelClaudeProcess(12345, "recorded-identity", {
+      platform: "linux",
+      validateProcessIdentityImpl: () => true,
+      killImpl: (pid, signal) => {
+        calls.push([pid, signal]);
+        if (pid < 0) {
+          throw Object.assign(new Error("denied"), { code: "EPERM" });
+        }
+        if (signal === 0) {
+          throw Object.assign(new Error("gone"), { code: "ESRCH" });
+        }
+      },
+    });
+    assert.equal(result.cancelled, true);
+    assert.deepEqual(calls[0], [-12345, "SIGTERM"]);
+    assert.deepEqual(calls[1], [12345, "SIGTERM"]);
+  });
 });
 
 // ===========================================================================
@@ -865,23 +916,29 @@ describe("buildArgs", () => {
   });
 
   it("adds env model and effort only when those variables are set", () => {
-    const unset = buildArgs("p");
+    // buildArgs forwards the caller's choice. The gate resolves env first and
+    // passes null as the model fallback so an unset model does not become opus.
+    const launch = () => ({
+      model: resolveConfiguredModel(undefined, null),
+      effort: resolveConfiguredEffort(),
+    });
+    const unset = buildArgs("p", launch());
     assert.equal(unset.includes("--model"), false);
     assert.equal(unset.includes("--effort"), false);
 
     process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "  Sonnet  ";
-    const modelOnly = buildArgs("p");
+    const modelOnly = buildArgs("p", launch());
     assert.equal(modelOnly[modelOnly.indexOf("--model") + 1], "sonnet");
     assert.equal(modelOnly.includes("--effort"), false);
 
     delete process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL;
     process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = " HIGH ";
-    const effortOnly = buildArgs("p");
+    const effortOnly = buildArgs("p", launch());
     assert.equal(effortOnly.includes("--model"), false);
     assert.equal(effortOnly[effortOnly.indexOf("--effort") + 1], "high");
 
     process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "haiku";
-    const configured = buildArgs("p");
+    const configured = buildArgs("p", launch());
     assert.equal(configured[configured.indexOf("--model") + 1], "haiku");
     assert.equal(configured[configured.indexOf("--effort") + 1], "high");
   });
@@ -889,14 +946,18 @@ describe("buildArgs", () => {
   it("lets an explicit model and effort win over the env defaults", () => {
     process.env.CC_PLUGIN_CODEX_DEFAULT_MODEL = "sonnet";
     process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "high";
-    const args = buildArgs("p", { model: "haiku", effort: "low" });
+    const args = buildArgs("p", {
+      model: resolveConfiguredModel("haiku"),
+      effort: resolveConfiguredEffort("low"),
+    });
     assert.equal(args[args.indexOf("--model") + 1], "haiku");
     assert.equal(args[args.indexOf("--effort") + 1], "low");
   });
 
   it("rejects an invalid env effort instead of dropping it", () => {
     process.env.CC_PLUGIN_CODEX_DEFAULT_EFFORT = "ultra";
-    assert.throws(() => buildArgs("p"), /Unsupported effort "ultra"/);
+    assert.throws(() => resolveConfiguredEffort(), /Unsupported effort "ultra"/);
+    assert.doesNotThrow(() => buildArgs("p"));
   });
 
   it("includes --effort with resolved effort", () => {
@@ -993,7 +1054,11 @@ describe("assertSettingSourcesSupported", () => {
 
   it("rejects releases with a known --setting-sources gap", () => {
     for (const output of ["2.1.280 (Claude Code)", "2.1.246 (Claude Code)", "2.1.210 (Claude Code)", "2.0.999", "1.9.300"]) {
-      assert.throws(() => assertSettingSourcesSupported(output), /2\.1\.281 or later/, output);
+      assert.throws(
+        () => assertSettingSourcesSupported(output),
+        /2\.1\.281 or later to review a branch, or a working tree or rescue/,
+        output
+      );
     }
   });
 

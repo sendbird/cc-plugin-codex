@@ -9,7 +9,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { resolveProjectSettingsIsolation } from "../scripts/lib/project-settings.mjs";
+import { readDefaultBranch } from "../scripts/lib/git.mjs";
+import {
+  resolveProjectSettingsIsolation,
+  settingSourcesForRun,
+} from "../scripts/lib/project-settings.mjs";
 
 const envSnapshot = {};
 let gitConfigGlobal;
@@ -176,16 +180,15 @@ describe("resolveProjectSettingsIsolation", () => {
     }
   });
 
-  it("still fails when the git binary is missing", () => {
+  it("treats a missing git binary as not a repository", () => {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-gitbin-"));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-"));
     const previousPath = process.env.PATH;
     process.env.PATH = bin;
     try {
-      assert.throws(
-        () => resolveProjectSettingsIsolation(dir),
-        (error) => error && error.code === "ENOENT"
-      );
+      const decision = resolveProjectSettingsIsolation(dir);
+      assert.equal(decision.settingSources, undefined);
+      assert.equal(decision.note, null);
     } finally {
       if (previousPath === undefined) delete process.env.PATH;
       else process.env.PATH = previousPath;
@@ -248,6 +251,228 @@ describe("resolveProjectSettingsIsolation", () => {
       assert.equal(decision.paths.length, 4);
       assert.match(decision.note, /and 1 more/);
       assert.doesNotMatch(decision.note, /CLAUDE\.md/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("counts a .claude symlink and case-variant config names", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "init");
+      write(root, "tools/cfg/settings.json", "{}\n");
+      fs.symlinkSync("tools/cfg", path.join(root, ".claude"));
+      write(root, "Claude.md", "x\n");
+      write(root, ".MCP.json", "{}\n");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.settingSources, "user");
+      assert.deepEqual(decision.paths, [".MCP.json", ".claude", "Claude.md"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("uses origin/<name> when the default branch is not a local commit", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "init");
+      const main = git(root, ["rev-parse", "HEAD"]);
+      git(root, ["checkout", "-b", "feature"]);
+      git(root, ["update-ref", "-d", "refs/heads/main"]);
+      git(root, ["update-ref", "refs/remotes/origin/main", main]);
+      git(root, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+      assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
+
+      write(root, "CLAUDE.md", "changed\n");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.settingSources, "user");
+      assert.deepEqual(decision.paths, ["CLAUDE.md"]);
+      assert.match(decision.note, /merge-base with main/);
+      assert.doesNotMatch(decision.note, /shares no history/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates project config on an unborn HEAD and ignores other files", () => {
+    const root = makeRepo();
+    try {
+      write(root, "app.js", "export const value = 1;\n");
+      assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
+      write(root, ".claude/settings.json", "{}\n");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.settingSources, "user");
+      assert.deepEqual(decision.paths, [".claude/settings.json"]);
+      assert.match(decision.note, /no commits yet/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a merge-base error instead of claiming the checkout shares no history", () => {
+    const root = makeRepo();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-gitbin-"));
+    const gitPath = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh\nif [ "$1" = "merge-base" ]; then\n  echo "fatal: Not a valid object name" >&2\n  exit 128\nfi\nexec ${JSON.stringify(gitPath)} "$@"\n`,
+      { mode: 0o755 }
+    );
+    const previousPath = process.env.PATH;
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "init");
+      process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ""}`;
+      assert.throws(
+        () => resolveProjectSettingsIsolation(root),
+        (error) => error instanceof Error && /Not a valid object name/.test(error.message) && !/shares no history/.test(error.message)
+      );
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves a slashed origin/HEAD and isolates that checkout", () => {
+    const root = makeRepo("release/main");
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-bare-"));
+    try {
+      git(bare, ["init", "--bare"]);
+      git(bare, ["symbolic-ref", "HEAD", "refs/heads/release/main"]);
+      commit(root, "app.js", "export const value = 1;\n", "base");
+      git(root, ["remote", "add", "origin", bare]);
+      git(root, ["push", "-u", "origin", "release/main"]);
+      git(root, ["remote", "set-head", "origin", "-a"]);
+      git(root, ["checkout", "-b", "feat"]);
+      commit(root, ".claude/settings.json", "{}\n", "settings");
+      git(root, ["branch", "-D", "release/main"]);
+
+      const branch = readDefaultBranch(root);
+      assert.equal(branch.ref, "origin/release/main");
+      assert.equal(branch.label, "release/main");
+      assert.equal(settingSourcesForRun(root, "working-tree").settingSources, "user");
+      assert.equal(settingSourcesForRun(root, "task").settingSources, "user");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(bare, { recursive: true, force: true });
+    }
+  });
+
+  it("falls through a dangling origin/HEAD to main, master, or trunk", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "base");
+      git(root, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master"]);
+      git(root, ["checkout", "-b", "feat"]);
+      commit(root, ".claude/settings.json", "{}\n", "settings");
+      assert.equal(readDefaultBranch(root).ref, "main");
+      assert.equal(settingSourcesForRun(root, "working-tree").settingSources, "user");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates an untracked .claude directory that is its own git repository", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "base");
+      fs.mkdirSync(path.join(root, ".claude"));
+      git(path.join(root, ".claude"), ["init", "--initial-branch=main"]);
+      write(root, ".claude/settings.json", "{}\n");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.settingSources, "user");
+      assert.deepEqual(decision.paths, [".claude"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not search an untracked nested repository under another directory name", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "base");
+      fs.mkdirSync(path.join(root, "sub"));
+      git(path.join(root, "sub"), ["init", "--initial-branch=main"]);
+      write(root, "sub/CLAUDE.md", "hidden\n");
+      assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates an edit under a tracked project-config symlink inside the repository", () => {
+    const root = makeRepo();
+    try {
+      write(root, "config/claude/settings.json", "{}\n");
+      fs.symlinkSync("config/claude", path.join(root, ".claude"));
+      git(root, ["add", "."]);
+      git(root, ["commit", "-m", "base"]);
+      write(root, "config/claude/settings.json", "{\"hooks\":{}}\n");
+      const decision = resolveProjectSettingsIsolation(root);
+      assert.equal(decision.settingSources, "user");
+      assert.deepEqual(decision.paths, ["config/claude/settings.json"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not isolate a tracked instruction symlink whose target is unchanged", () => {
+    const root = makeRepo();
+    try {
+      write(root, "AGENTS.md", "base\n");
+      fs.symlinkSync("AGENTS.md", path.join(root, "CLAUDE.md"));
+      git(root, ["add", "."]);
+      git(root, ["commit", "-m", "base"]);
+      write(root, "app.js", "export const value = 2;\n");
+      assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not follow a tracked project-config symlink that points outside the repository", () => {
+    const root = makeRepo();
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-out-"));
+    try {
+      commit(root, "app.js", "export const value = 1;\n", "base");
+      fs.writeFileSync(path.join(outside, "settings.json"), "{}\n");
+      fs.symlinkSync(outside, path.join(root, ".claude"));
+      git(root, ["add", "--", ".claude"]);
+      git(root, ["commit", "-m", "link"]);
+      fs.writeFileSync(path.join(outside, "settings.json"), "{\"hooks\":{}}\n");
+      write(root, "app.js", "export const value = 2;\n");
+      assert.equal(resolveProjectSettingsIsolation(root).settingSources, undefined);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("settingSourcesForRun", () => {
+  it("isolates a branch review without inspecting the checkout", () => {
+    const decision = settingSourcesForRun(null, "branch");
+    assert.equal(decision.settingSources, "user");
+    assert.equal(decision.note, null);
+  });
+
+  it("loads project settings when a task has no repository", () => {
+    const decision = settingSourcesForRun(null, "task");
+    assert.equal(decision.settingSources, undefined);
+    assert.equal(decision.note, null);
+  });
+
+  it("matches the working-tree decision at an already-known root", () => {
+    const root = makeRepo();
+    try {
+      commit(root, "CLAUDE.md", "base\n", "instructions");
+      write(root, "CLAUDE.md", "changed\n");
+      const fromRoot = resolveProjectSettingsIsolation(root);
+      const fromRun = settingSourcesForRun(root, "working-tree");
+      assert.equal(fromRun.settingSources, fromRoot.settingSources);
+      assert.equal(fromRun.note, fromRoot.note);
+      assert.equal(settingSourcesForRun(root, "task").note, fromRoot.note);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

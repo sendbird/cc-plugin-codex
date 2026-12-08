@@ -45,6 +45,16 @@ test("public model contracts document native Fable support and host-owned effort
   }
 });
 
+test("readme and rescue metadata match the gate, session-end, and effort contracts", () => {
+  const readme = read("README.md");
+  const rescueAgent = read("skills/rescue/agents/openai.yaml");
+  assert.match(rescueAgent, /<low\|medium\|high\|xhigh\|max>/);
+  assert.match(readme, /The gate passes `--model` and `--effort`/);
+  assert.doesNotMatch(readme, /The gate does not pass `--model` or `--effort`/);
+  assert.doesNotMatch(readme, /still-running detached jobs are terminated/);
+  assert.doesNotMatch(readme, /Jobs are terminated when the Codex session that owns them exits/);
+});
+
 test("model contracts delegate discovery and alias resolution to Claude Code", () => {
   const contracts = [
     "README.md",

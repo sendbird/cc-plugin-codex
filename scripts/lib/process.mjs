@@ -55,9 +55,13 @@ export function binaryAvailable(command, versionArgs = ["--version"], options = 
   return { available: true, detail: result.stdout.trim() || result.stderr.trim() || "ok" };
 }
 
-function looksLikeMissingProcessMessage(text) {
-  return /not found|no running instance|cannot find|does not exist|no such process/i.test(text);
-}
+// Wine taskkill.c sets 128 with STRING_SEARCH_FAILED when the process is
+// missing. Chromium's process_utils.py uses the same code
+// (TASKKILL_PROCESS_NOT_FOUND_ERR). Microsoft's taskkill page does not
+// document it. Exit 128 is also reported for a failed /PID /T /F while the
+// process is still alive, so 128 means "not found" only when the pid is gone.
+// Localized taskkill text is not consulted.
+const TASKKILL_NOT_FOUND_STATUS = 128;
 
 export function terminateProcessTree(pid, options = {}) {
   if (!Number.isFinite(pid)) {
@@ -78,8 +82,11 @@ export function terminateProcessTree(pid, options = {}) {
       return { attempted: true, delivered: true, method: "taskkill", result };
     }
 
-    const combinedOutput = `${result.stderr}\n${result.stdout}`.trim();
-    if (!result.error && looksLikeMissingProcessMessage(combinedOutput)) {
+    if (
+      !result.error &&
+      result.status === TASKKILL_NOT_FOUND_STATUS &&
+      !isProcessAlive(pid, { killImpl })
+    ) {
       return { attempted: true, delivered: false, method: "taskkill", result };
     }
 
@@ -241,8 +248,30 @@ export function isProcessAlive(pid, options = {}) {
   const killImpl = options.killImpl ?? process.kill.bind(process);
   try {
     killImpl(pid, 0);
-    return true;
   } catch (error) {
     return error?.code === "EPERM";
   }
+  // kill(pid, 0) succeeds for a zombie until its parent reaps it. Cancel runs
+  // in another process, so that parent can stay blocked and the zombie must
+  // count as dead. A custom killImpl has no process to stat.
+  if (options.killImpl) return true;
+  return !isZombieProcess(pid, options);
+}
+
+function isZombieProcess(pid, options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform === "win32") return false;
+  if (platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const closeParen = stat.lastIndexOf(")");
+      if (closeParen < 0) return false;
+      return stat.slice(closeParen + 2).trimStart().startsWith("Z");
+    } catch {
+      return false;
+    }
+  }
+  const result = runCommand("ps", ["-o", "stat=", "-p", String(pid)], options);
+  if (result.error || result.status !== 0) return false;
+  return result.stdout.trim().startsWith("Z");
 }

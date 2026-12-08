@@ -155,7 +155,6 @@ describe("createReviewIsolation", () => {
       assert.equal(iso.cwd, repoRoot);
       assert.equal(iso.gitRoot, repoRoot);
       assert.equal(iso.isolated, false);
-      assert.equal(iso.settingSources, undefined);
     } finally {
       iso.cleanup();
     }
@@ -180,13 +179,24 @@ describe("createReviewIsolation", () => {
     iso.cleanup();
   });
 
+  it("roots mcp-git at the repository toplevel for a working-tree subdirectory", () => {
+    const sub = path.join(repoRoot, "packages", "app");
+    fs.mkdirSync(sub, { recursive: true });
+    const iso = createReviewIsolation(sub, { mode: "working-tree" });
+    try {
+      assert.equal(fs.realpathSync(iso.gitRoot), fs.realpathSync(repoRoot));
+      assert.notEqual(fs.realpathSync(iso.gitRoot), fs.realpathSync(sub));
+    } finally {
+      iso.cleanup();
+    }
+  });
+
   it("creates and cleans up an ephemeral worktree for branch mode", () => {
     const iso = createReviewIsolation(repoRoot, { mode: "branch" }, { label: "iso-branch" });
     try {
       assert.notEqual(iso.cwd, repoRoot);
       assert.equal(iso.gitRoot, iso.cwd);
       assert.equal(iso.isolated, true);
-      assert.equal(iso.settingSources, "user");
       assert.ok(fs.existsSync(iso.cwd));
     } finally {
       iso.cleanup();

@@ -161,6 +161,26 @@ describe("buildStatusSnapshot", () => {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
   });
+
+  it("includes a queued job in the active status set", () => {
+    const repoDir = createTempGitRepo();
+    const id = "test-status-queued";
+    try {
+      const now = new Date().toISOString();
+      writeJobFile(repoDir, id, {
+        id,
+        status: "queued",
+        jobClass: "task",
+        pid: process.pid,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const snapshot = buildStatusSnapshot(repoDir, { all: true });
+      assert.ok(snapshot.running.some((job) => job.id === id));
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
