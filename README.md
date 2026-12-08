@@ -5,7 +5,7 @@
 <h3 align="center">Claude Code Plugin for Codex</h3>
 
 <p align="center">
-  Run Claude Code reviews, rescue tasks, and tracked background work from inside Codex.
+  Run Claude Code reviews, rescue tasks, session transfer, and tracked background work from inside Codex.
 </p>
 
 <p align="center">
@@ -22,9 +22,9 @@
 
 ## What Is This?
 
-`cc-plugin-codex` turns Codex into a host for Claude Code work. **Codex stays in charge of the thread. Claude Code does the review and rescue work.**
+`cc-plugin-codex` turns Codex into a host for Claude Code work. **Codex stays in charge of the thread. Claude Code does the review and rescue work.** `$cc:transfer` is the other direction: it saves the current Codex thread as a Claude Code session you can resume.
 
-It adds seven commands: `$cc:review`, `$cc:adversarial-review`, `$cc:rescue`, `$cc:status`, `$cc:result`, `$cc:cancel`, and `$cc:setup`. Background work runs in Codex subagents and is tracked as jobs you can inspect, open, and cancel. An optional turn-end review gate is included.
+It adds eight commands: `$cc:review`, `$cc:adversarial-review`, `$cc:rescue`, `$cc:transfer`, `$cc:status`, `$cc:result`, `$cc:cancel`, and `$cc:setup`. Background work runs in Codex subagents and is tracked as jobs you can inspect, open, and cancel. An optional turn-end review gate is included.
 
 It follows the shape of [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc), in the opposite direction.
 
@@ -64,12 +64,13 @@ On Windows, use the marketplace or `npx` path. Codex treats native Windows as ex
 | `$cc:review` | Read-only Claude Code review of your changes |
 | `$cc:adversarial-review` | Review that challenges the approach, tradeoffs, and hidden assumptions |
 | `$cc:rescue` | Hand a task to Claude Code: bugs, fixes, investigations, follow-ups |
+| `$cc:transfer` | Create a resumable Claude Code session from the current Codex thread |
 | `$cc:status` | List running and recent jobs, or inspect one |
 | `$cc:result` | Open the output of a finished job |
 | `$cc:cancel` | Cancel an active background job, or retry one left in `cancel_failed` |
 | `$cc:setup` | Verify install, auth, and hooks; toggle the review gate |
 
-Use `$cc:review` for a plain correctness review, `$cc:adversarial-review` for risky config, migration, or design changes, and `$cc:rescue` when Claude should investigate or change code.
+Use `$cc:review` for a plain correctness review, `$cc:adversarial-review` for risky config, migration, or design changes, `$cc:rescue` when Claude should investigate or change code, and `$cc:transfer` when you want to continue this Codex thread in Claude Code.
 
 ### `$cc:review`
 
@@ -111,6 +112,22 @@ $cc:rescue --background investigate the regression
 
 Without `--resume` or `--fresh`, rescue asks once whether to continue a resumable Claude session. Phrasing like "continue the last run" or "start over" guides the choice.
 
+### `$cc:transfer`
+
+Creates a Claude Code session from the current Codex thread and prints `cd <cwd> && claude --resume <uuid>`. It does not open Claude and it does not create a background job.
+
+The companion reads the thread with `thread/read`, writes a markdown handoff under the plugin data directory at `transfers/<thread-id>-<timestamp>.md`, and makes one short `claude -p` call. That call's user message is the handoff, including an instruction to acknowledge it and wait. Tools are off, so the seed cannot act. The handoff keeps the newest turns that fit and says how many earlier turns were omitted. Tool calls are one line each.
+
+```text
+$cc:transfer
+$cc:transfer --thread <id>
+$cc:transfer --model sonnet --effort low
+```
+
+**Flags:** `--thread <id>`, `--model <model>`, `--effort <low|medium|high|xhigh|max>`
+
+`--thread` overrides `CODEX_THREAD_ID`. Pass it when that variable is missing.
+
 ### `$cc:status`, `$cc:result`, `$cc:cancel`
 
 ```text
@@ -149,7 +166,7 @@ CC_PLUGIN_CODEX_DEFAULT_MODEL = "sonnet"
 CC_PLUGIN_CODEX_DEFAULT_EFFORT = "high"
 ```
 
-That table reaches review, adversarial review, and rescue, but not the review gate, which is a hook. For the gate, export the same variables in the shell that launches Codex.
+That table reaches review, adversarial review, rescue, and transfer, but not the review gate, which is a hook. For the gate, export the same variables in the shell that launches Codex.
 
 ### Project settings and untrusted branches
 
@@ -157,7 +174,7 @@ That table reaches review, adversarial review, and rescue, but not the review ga
 
 - **Branch reviews** run in a worktree of the reviewed commit with `--setting-sources user`. That commit's hooks, `env`, `.claude/rules`, `CLAUDE.md`, and `AGENTS.md` do not load, and its deny rules do not apply. User settings, managed settings, and the review's own `--settings` file still load.
 - **The review gate** always uses `--setting-sources user`.
-- **Working-tree reviews and rescue** use `--setting-sources user` only when project config differs from `merge-base(HEAD, <default branch>)`. Project config is `.claude/**`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, and `AGENTS.md` at any depth, including staged, unstaged, and untracked files. The command names the changed paths. A checkout with no history shared with the default branch is also isolated. If no default branch is found, or git is missing, project settings load normally.
+- **Working-tree reviews, rescue, and transfer** use `--setting-sources user` only when project config differs from `merge-base(HEAD, <default branch>)`. Project config is `.claude/**`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, and `AGENTS.md` at any depth, including staged, unstaged, and untracked files. The command names the changed paths. A checkout with no history shared with the default branch is also isolated. If no default branch is found, or git is missing, project settings load normally.
 
 Each isolated run needs Claude Code 2.1.281 or later and refuses older versions. Provider and auth settings that live only in project settings (`env.ANTHROPIC_BASE_URL`, `env.CLAUDE_CODE_USE_BEDROCK`, `apiKeyHelper`) are invisible to an isolated run; put them in user settings or the environment.
 

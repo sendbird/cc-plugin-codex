@@ -22,6 +22,7 @@ test("public model contracts document native Fable support and host-owned effort
     "skills/review/SKILL.md",
     "skills/adversarial-review/SKILL.md",
     "skills/rescue/SKILL.md",
+    "skills/transfer/SKILL.md",
     "internal-skills/cli-runtime/runtime.md",
   ];
 
@@ -61,6 +62,7 @@ test("model contracts delegate discovery and alias resolution to Claude Code", (
     "skills/review/SKILL.md",
     "skills/adversarial-review/SKILL.md",
     "skills/rescue/SKILL.md",
+    "skills/transfer/SKILL.md",
     "internal-skills/cli-runtime/runtime.md",
   ];
 
@@ -164,6 +166,7 @@ test("exec_command yield instructions stay inside the Codex 0.174 range", () => 
     "skills/rescue/SKILL.md",
     "skills/review/SKILL.md",
     "skills/adversarial-review/SKILL.md",
+    "skills/transfer/SKILL.md",
     "internal-skills/review-runtime/runtime.md",
     "internal-skills/cli-runtime/runtime.md",
   ];
@@ -498,9 +501,10 @@ test("simple runtime skills resolve the active plugin root from the skill path",
   const status = read("skills/status/SKILL.md");
   const result = read("skills/result/SKILL.md");
   const cancel = read("skills/cancel/SKILL.md");
+  const transfer = read("skills/transfer/SKILL.md");
   const activeRootPattern = /<plugin-root>\/scripts\/claude-companion\.mjs/i;
 
-  for (const skillText of [status, result, cancel]) {
+  for (const skillText of [status, result, cancel, transfer]) {
     assert.match(skillText, /Resolve `<plugin-root>` as two directories above this `SKILL\.md` file/i);
     assert.match(skillText, activeRootPattern);
     assert.doesNotMatch(skillText, /<installed-plugin-root>/i);
@@ -534,4 +538,18 @@ test("review skills never hard-require a question tool the thread may not have",
       `${contractPath} must state that the question tool is absent headless`
     );
   }
+});
+
+test("transfer skill seeds one foreground session and prints the companion stdout", () => {
+  const skill = read("skills/transfer/SKILL.md");
+  const meta = read("skills/transfer/agents/openai.yaml");
+  assert.match(skill, /claude-companion\.mjs" transfer/);
+  assert.match(skill, /Present the companion stdout exactly as returned/);
+  assert.match(skill, /`sandbox_permissions: "require_escalated"`/);
+  assert.match(skill, /Do not first try the companion command in the default network-disabled sandbox/);
+  assert.match(skill, /Do not launch Claude interactively/);
+  assert.match(skill, /Do not create a tracked background job/);
+  assert.match(skill, /in the foreground, not as a background terminal/);
+  assert.match(meta, /Claude Code Transfer/);
+  assert.match(meta, /--thread <id>/);
 });

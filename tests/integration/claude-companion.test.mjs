@@ -274,6 +274,23 @@ rl.on("line", (line) => {
     });
     return;
   }
+  if (message.method === "thread/read") {
+    const fixturePath = ${JSON.stringify(path.join(testEnv.rootDir, "thread-read.json"))};
+    if (!fs.existsSync(fixturePath)) {
+      write({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32601, message: "method not found" },
+      });
+      return;
+    }
+    write({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: JSON.parse(fs.readFileSync(fixturePath, "utf8")),
+    });
+    return;
+  }
   if (message.method === "config/batchWrite") {
     const state = readConfigState();
     if (
@@ -3443,6 +3460,158 @@ rl.on("line", (line) => {
       ).stdout;
       assert.match(rendered, /# Claude Code Review/);
       assert.match(rendered, /Target: working tree diff/);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  function writeTransferThread(testEnv, workspaceDir) {
+    fs.writeFileSync(
+      path.join(testEnv.rootDir, "thread-read.json"),
+      JSON.stringify({
+        thread: {
+          id: "thread-transfer-1",
+          cwd: workspaceDir,
+          gitInfo: { branch: "feature/transfer", sha: null, originUrl: null },
+          turns: [
+            {
+              id: "turn-1",
+              items: [
+                {
+                  type: "userMessage",
+                  id: "u1",
+                  content: [{ type: "text", text: "Fix the login bug" }],
+                },
+                {
+                  type: "commandExecution",
+                  id: "c1",
+                  command: "git status",
+                  cwd: workspaceDir,
+                  status: "completed",
+                  commandActions: [],
+                  aggregatedOutput: "AGGREGATED_SECRET_OUTPUT",
+                  exitCode: 0,
+                },
+                {
+                  type: "agentMessage",
+                  id: "a1",
+                  text: "Login fails when the token is empty.",
+                },
+              ],
+            },
+          ],
+        },
+      })
+    );
+  }
+
+  it("transfer reports a missing thread id before calling Codex", () => {
+    const testEnv = createTestEnvironment();
+    try {
+      const result = runCompanionExpectFailure(
+        ["transfer", "--cwd", testEnv.workspaceDir],
+        { env: testEnv.env }
+      );
+      assert.match(result.stderr, /No Codex thread id/);
+      assert.match(result.stderr, /--thread/);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("transfer seeds a tool-less session from the handoff prompt", () => {
+    const testEnv = createTestEnvironment();
+    const fakeCodex = createFakeCodexAppServer(testEnv, []);
+    writeTransferThread(testEnv, testEnv.workspaceDir);
+    const invocationFile = path.join(testEnv.rootDir, "transfer-invocation.json");
+    try {
+      const result = runCompanion(["transfer", "--cwd", testEnv.workspaceDir], {
+        env: {
+          ...testEnv.env,
+          CODEX_THREAD_ID: "thread-transfer-1",
+          CLAUDE_INVOCATION_FILE: invocationFile,
+          CC_PLUGIN_CODEX_EXECUTABLE: process.execPath,
+          CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON: JSON.stringify([fakeCodex.serverPath]),
+        },
+      });
+      const invocation = JSON.parse(fs.readFileSync(invocationFile, "utf8"));
+      const args = invocation.args;
+      const sessionId = args[args.indexOf("--session-id") + 1];
+      assert.match(
+        sessionId,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      );
+      assert.match(result.stdout, new RegExp(`claude --resume ${sessionId}`));
+      assert.equal(args[args.indexOf("--tools") + 1], "");
+      assert.equal(args.includes("--system-prompt"), false);
+      assert.equal(args.includes("--append-system-prompt"), false);
+      assert.ok(args.includes("--strict-mcp-config"));
+      assert.equal(args[args.indexOf("--model") + 1], "opus");
+      assert.equal(args.includes("--effort"), false);
+      assert.equal(args.includes("--setting-sources"), false);
+      assert.match(invocation.prompt, /Tool: git status — completed exit 0/);
+      assert.match(invocation.prompt, /This turn only records the handoff/);
+      assert.doesNotMatch(invocation.prompt, /AGGREGATED_SECRET_OUTPUT/);
+      const handoffPath = result.stdout.match(/Handoff: (.+)/)[1].trim();
+      assert.equal(fs.readFileSync(handoffPath, "utf8"), invocation.prompt);
+      assert.match(result.stdout, /Omitted turns: 0/);
+      assert.equal(
+        fs.existsSync(path.join(stateDirFor(testEnv), "jobs")),
+        false
+      );
+      const calls = readJsonLines(fakeCodex.logPath);
+      const readCall = calls.find((call) => call.method === "thread/read");
+      assert.deepEqual(readCall.params, {
+        threadId: "thread-transfer-1",
+        includeTurns: true,
+      });
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("transfer applies model, effort, and rescue project-settings isolation", () => {
+    const testEnv = createTestEnvironment();
+    const fakeCodex = createFakeCodexAppServer(testEnv, []);
+    setupGitWorkspace(testEnv.workspaceDir);
+    fs.mkdirSync(path.join(testEnv.workspaceDir, ".claude"), { recursive: true });
+    fs.writeFileSync(
+      path.join(testEnv.workspaceDir, ".claude", "settings.json"),
+      "{}\n"
+    );
+    writeTransferThread(testEnv, testEnv.workspaceDir);
+    const invocationFile = path.join(testEnv.rootDir, "transfer-isolated.json");
+    try {
+      const result = runCompanion(
+        [
+          "transfer",
+          "--cwd",
+          testEnv.workspaceDir,
+          "--thread",
+          "thread-transfer-1",
+          "--model",
+          "FaBlE",
+          "--effort",
+          "high",
+        ],
+        {
+          env: {
+            ...testEnv.env,
+            CODEX_THREAD_ID: "some-other-thread",
+            CLAUDE_INVOCATION_FILE: invocationFile,
+            CC_PLUGIN_CODEX_EXECUTABLE: process.execPath,
+            CC_PLUGIN_CODEX_APP_SERVER_ARGS_JSON: JSON.stringify([fakeCodex.serverPath]),
+          },
+        }
+      );
+      const { args } = JSON.parse(fs.readFileSync(invocationFile, "utf8"));
+      assert.equal(args[args.indexOf("--model") + 1], "fable");
+      assert.equal(args[args.indexOf("--effort") + 1], "high");
+      assert.equal(args[args.indexOf("--setting-sources") + 1], "user");
+      assert.match(result.stdout, /Project settings were not loaded/);
+      const calls = readJsonLines(fakeCodex.logPath);
+      const readCall = calls.find((call) => call.method === "thread/read");
+      assert.equal(readCall.params.threadId, "thread-transfer-1");
     } finally {
       cleanupTestEnvironment(testEnv);
     }
