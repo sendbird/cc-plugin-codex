@@ -338,9 +338,10 @@ export function renderJobStatusReport(job) {
   }
   const resumeCmd = formatClaudeResumeCommand(job);
   if (resumeCmd) pushKeyValueTableRow(lines, "Resume", `\`${resumeCmd}\``, { raw: true });
-  if (job.status === "queued" || job.status === "running") {
+  if (job.status === "queued" || job.status === "running" || job.status === "cancel_failed") {
     pushKeyValueTableRow(lines, "Cancel", `\`${formatClaudeSkillCommand("cancel", job.id)}\``, { raw: true });
-  } else {
+  }
+  if (job.status !== "queued" && job.status !== "running") {
     pushKeyValueTableRow(lines, "Result", `\`${formatClaudeSkillCommand("result", job.id)}\``, { raw: true });
   }
   if (job.status === "cancel_failed") {
@@ -391,7 +392,10 @@ export function renderStoredJobResult(job, storedJob) {
 }
 
 export function renderCancelReport(job) {
-  const lines = ["# Claude Code Cancel", "", `Cancelled ${job.id}.`, ""];
+  const headline = job.status === "cancel_failed"
+    ? `Cancel failed for ${job.id}.`
+    : `Cancelled ${job.id}.`;
+  const lines = ["# Claude Code Cancel", "", headline, ""];
   if (job.title) lines.push(`- Title: ${job.title}`);
   if (job.summary) lines.push(`- Summary: ${job.summary}`);
   if (job.status === "cancel_failed") {

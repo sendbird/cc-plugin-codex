@@ -464,6 +464,9 @@ test("cancel skill requires escalation before signaling the Claude process", () 
     cancel,
     /Do not first try the companion command in the default network-disabled sandbox/i
   );
+  assert.match(cancel, /cancel_failed/);
+  assert.match(read("skills/status/SKILL.md"), /cancel_failed/);
+  assert.match(read("README.md"), /A job left in `cancel_failed` is still cancellable/);
   assert.doesNotMatch(read("skills/status/SKILL.md"), /require_escalated/);
   assert.doesNotMatch(read("skills/result/SKILL.md"), /require_escalated/);
 });

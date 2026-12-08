@@ -11,6 +11,8 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { createChildEnv } from "../support/child-env.mjs";
+
 const PROJECT_ROOT = path.resolve(
   fileURLToPath(new URL("../../", import.meta.url))
 );
@@ -167,14 +169,13 @@ function createEnvironment() {
     codexHome,
     outputFile,
     claudeLogFile,
-    env: {
-      ...process.env,
+    env: createChildEnv({
       CODEX_HOME: codexHome,
       HOME: homeDir,
       USERPROFILE: homeDir,
       FAKE_CLAUDE_LOG: claudeLogFile,
       PATH: `${binDir}${path.delimiter}${process.env.PATH || ""}`,
-    },
+    }),
   };
 }
 

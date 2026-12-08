@@ -105,7 +105,7 @@ When it finishes, Codex should nudge you toward the right result. If not, `$cc:s
 | `$cc:rescue` | Hand a task to Claude Code — bugs, fixes, investigations, follow-ups |
 | `$cc:status` | List running and recent Claude Code jobs, or inspect one job |
 | `$cc:result` | Open the output of a finished job |
-| `$cc:cancel` | Cancel an active background job |
+| `$cc:cancel` | Cancel an active background job, or retry one left in `cancel_failed` |
 | `$cc:setup` | Verify installation, auth, hooks, and review gate |
 
 Quick routing rule:
@@ -248,7 +248,7 @@ claude --resume <session-id>
 $cc:cancel task-abc123              # cancel a running job
 ```
 
-`$cc:cancel` signals the Claude process for that job. Run the companion command with escalated sandbox permissions, and do not try it first in the default sandbox.
+`$cc:cancel` signals the Claude process for that job. Run the companion command with escalated sandbox permissions, and do not try it first in the default sandbox. A job left in `cancel_failed` is still cancellable: run `$cc:cancel` again, with the job id or with no id when it is the only cancellable job. If the process is already gone, the retry records the job as cancelled.
 
 ### `$cc:setup`
 
