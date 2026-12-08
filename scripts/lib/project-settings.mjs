@@ -2,7 +2,7 @@
  * Copyright 2026 Sendbird, Inc.
  * SPDX-License-Identifier: Apache-2.0
  */
-import { detectDefaultBranch, getRepoRoot } from "./git.mjs";
+import { detectDefaultBranch } from "./git.mjs";
 import { runCommand } from "./process.mjs";
 
 const INSTRUCTION_BASENAMES = new Set(["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"]);
@@ -60,14 +60,13 @@ function isolationNote(defaultBranch, paths) {
 }
 
 function repositoryRoot(cwd) {
-  try {
-    return getRepoRoot(cwd);
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("not a git repository")) {
-      return null;
-    }
-    throw error;
-  }
+  const result = runCommand("git", ["rev-parse", "--show-toplevel"], { cwd });
+  // status is null when git cannot be spawned. runCommand reports that as 0
+  // plus error, so the missing-binary case must be checked before the status.
+  if (result.error) throw result.error;
+  if (result.status !== 0) return null;
+  const root = String(result.stdout ?? "").trim();
+  return root || null;
 }
 
 function noHistoryIsolation(defaultBranch) {

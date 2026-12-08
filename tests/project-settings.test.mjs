@@ -154,6 +154,46 @@ describe("resolveProjectSettingsIsolation", () => {
     }
   });
 
+  it("treats a non-zero rev-parse as not a repository without reading stderr", () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-gitbin-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-"));
+    const previousPath = process.env.PATH;
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      "#!/bin/sh\nprintf '%s\\n' 'fatal: kein Git-Repository' >&2\nexit 128\n",
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin;
+    try {
+      const decision = resolveProjectSettingsIsolation(dir);
+      assert.equal(decision.settingSources, undefined);
+      assert.equal(decision.note, null);
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      fs.rmSync(bin, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still fails when the git binary is missing", () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-gitbin-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "project-settings-"));
+    const previousPath = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      assert.throws(
+        () => resolveProjectSettingsIsolation(dir),
+        (error) => error && error.code === "ENOENT"
+      );
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      fs.rmSync(bin, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not flag a branch that is only behind the default branch", () => {
     const root = makeRepo();
     try {
