@@ -436,6 +436,31 @@ rl.on("line", (line) => {
     return;
   }
 
+  if (message.method === "hooks/list") {
+    const hooksFile = path.join(codexHome, "fake-hooks.json");
+    const failFile = path.join(codexHome, "fake-hooks-fail");
+    if (fs.existsSync(failFile)) {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32000, message: "hooks/list failed" },
+      }) + "\\n");
+      return;
+    }
+    const hooks = fs.existsSync(hooksFile) ? JSON.parse(fs.readFileSync(hooksFile, "utf8")) : [];
+    const cwds = message.params && Array.isArray(message.params.cwds) && message.params.cwds.length
+      ? message.params.cwds
+      : [""];
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        data: cwds.map((cwd) => ({ cwd, hooks, warnings: [], errors: [] })),
+      },
+    }) + "\\n");
+    return;
+  }
+
   if (message.method === "config/read") {
     const writableRoots = fs.existsSync(writableRootsPath)
       ? JSON.parse(fs.readFileSync(writableRootsPath, "utf8"))
@@ -886,6 +911,101 @@ describe("installer-cli", () => {
       !fs.existsSync(marketplaceFile),
       "official marketplace installs should not mutate the personal marketplace file"
     );
+  });
+
+  it("trusts only this plugin's hooks after install", () => {
+    const homeDir = makeTempHome();
+    const sourceRoot = makeTempSource();
+    const fakeCodex = createMarketplaceAwareCodex(homeDir);
+    copyFixture(sourceRoot);
+    const marketplaceRoot = copyMarketplaceFixture(sourceRoot, "acme");
+    const codexHome = path.join(homeDir, ".codex");
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(
+      path.join(codexHome, "fake-hooks.json"),
+      JSON.stringify([
+        {
+          key: "cc@acme:hooks/hooks.json:session_start:0:0",
+          source: "plugin",
+          pluginId: "cc@acme",
+          sourcePath: "/cache/cc/hooks/hooks.json",
+          currentHash: "sha256:acme",
+          trustStatus: "modified",
+        },
+        {
+          key: "cc@sendbird:hooks/hooks.json:session_start:0:0",
+          source: "plugin",
+          pluginId: "cc@sendbird",
+          sourcePath: "/cache/other/hooks/hooks.json",
+          currentHash: "sha256:other-market",
+          trustStatus: "untrusted",
+        },
+        {
+          key: "user:session_start:0:0",
+          source: "user",
+          sourcePath: "/home/hooks.json",
+          currentHash: "sha256:user",
+          trustStatus: "untrusted",
+        },
+        {
+          key: "other@acme:hooks/hooks.json:session_start:0:0",
+          source: "plugin",
+          pluginId: "other@acme",
+          sourcePath: "/cache/other-plugin/hooks/hooks.json",
+          currentHash: "sha256:other-plugin",
+          trustStatus: "untrusted",
+        },
+      ])
+    );
+
+    const result = runInstaller("update", homeDir, sourceRoot, {
+      ...fakeCodex.env,
+      CC_PLUGIN_CODEX_MARKETPLACE_SOURCE: marketplaceRoot,
+      CC_PLUGIN_CODEX_MARKETPLACE_NAME: "acme",
+    });
+
+    const requests = readFakeCodexLog(fakeCodex.logPath);
+    const trustWrite = requests.find(
+      (request) =>
+        request.method === "config/batchWrite" &&
+        request.params.edits.some((edit) => edit.keyPath === "hooks.state")
+    );
+    assert.deepEqual(trustWrite?.params.edits, [
+      {
+        keyPath: "hooks.state",
+        value: {
+          "cc@acme:hooks/hooks.json:session_start:0:0": {
+            trusted_hash: "sha256:acme",
+          },
+        },
+        mergeStrategy: "upsert",
+      },
+    ]);
+    assert.equal(trustWrite.params.reloadUserConfig, true);
+    assert.match(result.stdout, /Trusted 1 native plugin hooks/);
+    assert.doesNotMatch(result.stdout, /Run `\$cc:setup` to trust the hooks\./);
+  });
+
+  it("keeps install successful when native hook trust fails", () => {
+    const homeDir = makeTempHome();
+    const sourceRoot = makeTempSource();
+    const fakeCodex = createMarketplaceAwareCodex(homeDir);
+    copyFixture(sourceRoot);
+    const marketplaceRoot = copyMarketplaceFixture(sourceRoot);
+    const codexHome = path.join(homeDir, ".codex");
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(path.join(codexHome, "fake-hooks-fail"), "1");
+
+    const result = runInstaller("install", homeDir, sourceRoot, {
+      ...fakeCodex.env,
+      CC_PLUGIN_CODEX_MARKETPLACE_SOURCE: marketplaceRoot,
+    });
+
+    assert.match(result.stdout, /Run `\$cc:setup` to trust the hooks\./);
+    assert.doesNotMatch(result.stdout, /Trusted \d+ native plugin hooks/);
+    assert.ok(fs.existsSync(
+      path.join(homeDir, ".codex", "plugins", "cache", "sendbird", "cc", "local", "skills", "review", "SKILL.md")
+    ));
   });
 
   it("does not fall back to local config activation when marketplace/add is unavailable", () => {

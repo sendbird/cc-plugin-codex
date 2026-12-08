@@ -21,6 +21,7 @@ import {
   resolveMarketplacePluginDataRoot,
   resolveWritablePluginDataRoots,
 } from "./lib/codex-paths.mjs";
+import { repairNativePluginHookTrust } from "./lib/hook-trust.mjs";
 import {
   LEGACY_MARKETPLACE_NAME,
   listManagedPluginCacheEntries,
@@ -195,6 +196,27 @@ async function installPluginThroughCodex(marketplacePath) {
   });
 }
 
+async function trustInstalledPluginHooks(pluginId) {
+  if (!pluginId || pluginId === "cc@") {
+    console.log("Run `$cc:setup` to trust the hooks.");
+    return;
+  }
+  let result;
+  try {
+    result = await repairNativePluginHookTrust(PACKAGE_ROOT, { pluginId });
+  } catch {
+    console.log("Run `$cc:setup` to trust the hooks.");
+    return;
+  }
+  if (result.trusted > 0) {
+    console.log(`Trusted ${result.trusted} native plugin hooks`);
+    return;
+  }
+  if (!result.ready) {
+    console.log("Run `$cc:setup` to trust the hooks.");
+  }
+}
+
 async function uninstallPluginThroughCodex(marketplaceName) {
   await callCodexAppServer({
     cwd: CODEX_HOME,
@@ -230,6 +252,7 @@ async function installOrUpdate() {
     PACKAGE_ROOT,
     pluginDataRoots
   );
+  await trustInstalledPluginHooks(pluginIdForMarketplace(installedMarketplaceName));
 
   console.log(`Installed ${PLUGIN_NAME} from ${marketplaceConfig.source} into the Codex plugin cache.`);
   if (hooksChanged) {

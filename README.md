@@ -371,7 +371,7 @@ $cc:setup
 
 ### Update
 
-Re-run the marketplace update/install flow or the `npx` helper — both are idempotent.
+Re-run the marketplace update/install flow or the `npx` helper — both are idempotent. An update applied by Codex's marketplace UI does not re-trust hooks; `$cc:setup` still does.
 
 ```bash
 npx cc-plugin-codex update

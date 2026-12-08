@@ -30,10 +30,8 @@ import { fileURLToPath } from "node:url";
 
 import { parseArgs, splitRawArgumentString } from "./lib/args.mjs";
 import {
-  canonicalPath,
   resolveCodexHome,
   resolveExpectedPluginDataRoot,
-  resolvePluginCacheInstallInfo,
   resolveWritablePluginDataRoots,
 } from "./lib/codex-paths.mjs";
 import {
@@ -68,10 +66,8 @@ import {
   tryRepoRoot,
 } from "./lib/git.mjs";
 import { binaryAvailable, getProcessIdentity } from "./lib/process.mjs";
-import {
-  callCodexAppServer,
-  isCodexAppServerUnavailable,
-} from "./lib/codex-app-server.mjs";
+import { isCodexAppServerUnavailable } from "./lib/codex-app-server.mjs";
+import { repairNativePluginHookTrust } from "./lib/hook-trust.mjs";
 import {
   ensureCodexWritableRoots,
   ensureNativePluginHooksEnabled,
@@ -393,144 +389,6 @@ function configureNativePluginHooks() {
     writeCodexConfig(content);
   }
   return changed;
-}
-
-function shouldRepairPluginHookTrust() {
-  return (
-    Boolean(resolvePluginCacheInstallInfo()) ||
-    process.env.CC_PLUGIN_CODEX_FORCE_HOOK_TRUST === "1"
-  );
-}
-
-function pathIsInsideRoot(filePath) {
-  if (typeof filePath !== "string" || !filePath) {
-    return false;
-  }
-  // Codex may report the hook through a symlinked CODEX_HOME, e.g. a second
-  // profile whose plugins dir links to the shared cache.
-  const relativePath = path.relative(canonicalPath(ROOT_DIR), canonicalPath(filePath));
-  return relativePath === "" || (!relativePath.startsWith("..") && !path.isAbsolute(relativePath));
-}
-
-function isCurrentPluginHook(hook, pluginInfo) {
-  if (!hook || typeof hook !== "object") {
-    return false;
-  }
-  if (String(hook.source || "").toLowerCase() !== "plugin") {
-    return false;
-  }
-  if (pluginInfo?.pluginId && hook.pluginId !== pluginInfo.pluginId) {
-    return false;
-  }
-  if (pluginInfo == null && typeof hook.pluginId === "string" && !hook.pluginId.startsWith("cc@")) {
-    return false;
-  }
-  return pathIsInsideRoot(hook.sourcePath);
-}
-
-function hookNeedsTrust(hook) {
-  const trustStatus = String(hook?.trustStatus || "").toLowerCase();
-  return trustStatus === "untrusted" || trustStatus === "modified";
-}
-
-async function repairNativePluginHookTrust(cwd) {
-  const pluginInfo = resolvePluginCacheInstallInfo();
-  if (!shouldRepairPluginHookTrust()) {
-    return {
-      attempted: false,
-      ready: true,
-      detail: "not running from an installed Codex plugin cache",
-    };
-  }
-
-  let response;
-  try {
-    response = await callCodexAppServer({
-      cwd,
-      method: "hooks/list",
-      params: { cwds: [cwd] },
-    });
-  } catch (error) {
-    return {
-      attempted: true,
-      ready: false,
-      detail: `unable to inspect native plugin hooks: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    };
-  }
-
-  const entries = Array.isArray(response?.data) ? response.data : [];
-  const hooks = entries.flatMap((entry) => (Array.isArray(entry?.hooks) ? entry.hooks : []));
-  const pluginHooks = hooks.filter((hook) => isCurrentPluginHook(hook, pluginInfo));
-  const untrustedHooks = pluginHooks.filter(
-    (hook) => hookNeedsTrust(hook) && typeof hook.key === "string" && hook.currentHash
-  );
-
-  if (pluginHooks.length === 0) {
-    return {
-      attempted: true,
-      ready: false,
-      found: 0,
-      trusted: 0,
-      detail: "no native plugin hooks were reported for this plugin",
-    };
-  }
-  if (untrustedHooks.length === 0) {
-    return {
-      attempted: true,
-      ready: true,
-      found: pluginHooks.length,
-      trusted: 0,
-      detail: `native plugin hooks already trusted (${pluginHooks.length})`,
-    };
-  }
-
-  const value = Object.fromEntries(
-    untrustedHooks.map((hook) => [
-      hook.key,
-      {
-        trusted_hash: hook.currentHash,
-      },
-    ])
-  );
-
-  try {
-    await callCodexAppServer({
-      cwd,
-      method: "config/batchWrite",
-      params: {
-        edits: [
-          {
-            keyPath: "hooks.state",
-            value,
-            mergeStrategy: "upsert",
-          },
-        ],
-        filePath: null,
-        expectedVersion: null,
-        reloadUserConfig: true,
-      },
-    });
-  } catch (error) {
-    return {
-      attempted: true,
-      ready: false,
-      found: pluginHooks.length,
-      trusted: 0,
-      detail: `unable to trust native plugin hooks: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    };
-  }
-
-  return {
-    attempted: true,
-    ready: true,
-    found: pluginHooks.length,
-    trusted: untrustedHooks.length,
-    detail: `trusted ${untrustedHooks.length} native plugin hooks`,
-  };
 }
 
 function checkHooksStatus() {
