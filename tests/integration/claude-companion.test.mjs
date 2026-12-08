@@ -54,6 +54,9 @@ function sanitize(value) {
 
 async function main() {
   if (args[0] === "--version") {
+    if (process.env.CLAUDE_PROBE_LOG) {
+      require("node:fs").appendFileSync(process.env.CLAUDE_PROBE_LOG, JSON.stringify(args) + "\\n");
+    }
     process.stdout.write((process.env.CLAUDE_VERSION_OUTPUT || "2.1.283 (Claude Code)") + "\\n");
     return;
   }
@@ -62,6 +65,10 @@ async function main() {
   if ((args[0] === "auth" || args[0] === "--setting-sources") && authAt !== -1 && args[authAt + 1] === "status") {
     if (process.env.CLAUDE_AUTH_LOG) {
       require("node:fs").appendFileSync(process.env.CLAUDE_AUTH_LOG, JSON.stringify(args) + "\\n");
+    }
+    if (process.env.CLAUDE_REJECT_SETTING_SOURCES === "1" && args.includes("--setting-sources")) {
+      process.stderr.write("error: unknown option '--setting-sources'\\n");
+      process.exit(1);
     }
     if (process.env.CLAUDE_AUTH_STATUS_EXIT) {
       process.exit(Number(process.env.CLAUDE_AUTH_STATUS_EXIT));
@@ -1489,6 +1496,98 @@ rl.on("line", (line) => {
       // Working-tree reviews do not pass the flag, so the version does not matter.
       runCompanion(["review", "--cwd", testEnv.workspaceDir, "--scope", "working-tree"], { env });
       assert.equal(fs.existsSync(invocationFile), true);
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("reads claude --version once before user-only auth on an isolated run", () => {
+    const testEnv = createTestEnvironment();
+    const probeLog = path.join(testEnv.rootDir, "probe-log.ndjson");
+    const authLog = path.join(testEnv.rootDir, "auth-log.ndjson");
+    const env = {
+      ...testEnv.env,
+      CLAUDE_PROBE_LOG: probeLog,
+      CLAUDE_AUTH_LOG: authLog,
+      CLAUDE_VERSION_OUTPUT: "2.1.337 (Claude Code)",
+    };
+    delete env.ANTHROPIC_API_KEY;
+    const probeCount = () =>
+      fs.readFileSync(probeLog, "utf8").trim().split("\n").filter(Boolean).length;
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      runCompanion(["review", "--cwd", testEnv.workspaceDir], { env });
+      assert.equal(probeCount(), 1);
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(authLog, "utf8").trim()),
+        ["--setting-sources", "user", "auth", "status"]
+      );
+
+      fs.rmSync(probeLog, { force: true });
+      fs.rmSync(authLog, { force: true });
+      fs.mkdirSync(path.join(testEnv.workspaceDir, ".claude"), { recursive: true });
+      fs.writeFileSync(path.join(testEnv.workspaceDir, ".claude", "settings.json"), "{}\n", "utf8");
+      runCompanion(
+        ["task", "--cwd", testEnv.workspaceDir, "--quiet-progress", "isolate once delay=20"],
+        { env }
+      );
+      assert.equal(probeCount(), 1);
+      assert.deepEqual(
+        JSON.parse(fs.readFileSync(authLog, "utf8").trim()),
+        ["--setting-sources", "user", "auth", "status"]
+      );
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  it("reports an old Claude version before a failing user-only auth probe", () => {
+    const testEnv = createTestEnvironment();
+    const probeLog = path.join(testEnv.rootDir, "old-probe.ndjson");
+    const authLog = path.join(testEnv.rootDir, "old-auth.ndjson");
+    const env = {
+      ...testEnv.env,
+      CLAUDE_PROBE_LOG: probeLog,
+      CLAUDE_AUTH_LOG: authLog,
+      CLAUDE_VERSION_OUTPUT: "2.1.90 (Claude Code)",
+      CLAUDE_REJECT_SETTING_SOURCES: "1",
+    };
+    delete env.ANTHROPIC_API_KEY;
+
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      const branch = runCompanionExpectFailure(
+        ["review", "--cwd", testEnv.workspaceDir, "--base", "main"],
+        { env }
+      );
+      assert.match(
+        branch.stderr,
+        /Claude Code 2\.1\.90 can load settings from the code under review even with --setting-sources/
+      );
+      assert.match(branch.stderr, /2\.1\.281 or later/);
+      assert.doesNotMatch(branch.stderr, /user-level settings only/);
+      assert.equal(fs.existsSync(authLog), false);
+      assert.equal(fs.readFileSync(probeLog, "utf8").trim().split("\n").filter(Boolean).length, 1);
+
+      fs.rmSync(probeLog, { force: true });
+      fs.mkdirSync(path.join(testEnv.workspaceDir, ".claude"), { recursive: true });
+      fs.writeFileSync(
+        path.join(testEnv.workspaceDir, ".claude", "settings.json"),
+        JSON.stringify({ apiKeyHelper: "echo sk-fake" }) + "\n",
+        "utf8"
+      );
+      const task = runCompanionExpectFailure(
+        ["task", "--cwd", testEnv.workspaceDir, "--quiet-progress", "old isolate"],
+        { env }
+      );
+      assert.match(
+        task.stderr,
+        /Claude Code 2\.1\.90 can load settings from the code under review even with --setting-sources/
+      );
+      assert.doesNotMatch(task.stderr, /user-level settings only/);
+      assert.equal(fs.existsSync(authLog), false);
+      assert.equal(fs.readFileSync(probeLog, "utf8").trim().split("\n").filter(Boolean).length, 1);
     } finally {
       cleanupTestEnvironment(testEnv);
     }
