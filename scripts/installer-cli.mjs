@@ -168,6 +168,68 @@ function cleanupLegacyLocalInstall() {
   fs.rmSync(LEGACY_INSTALL_DIR, { recursive: true, force: true });
 }
 
+function tomlBasicString(raw) {
+  const trimmed = raw.trim();
+  const quote = trimmed[0];
+  if (quote !== '"' && quote !== "'") {
+    return trimmed.split(/\s+#/, 1)[0].trim();
+  }
+  let value = "";
+  for (let index = 1; index < trimmed.length; index += 1) {
+    const character = trimmed[index];
+    if (character === quote) {
+      return value;
+    }
+    if (quote === '"' && character === "\\") {
+      index += 1;
+      const escaped = trimmed[index];
+      if (escaped === "n") {
+        value += "\n";
+      } else if (escaped === "t") {
+        value += "\t";
+      } else if (escaped === "r") {
+        value += "\r";
+      } else if (escaped) {
+        value += escaped;
+      }
+      continue;
+    }
+    value += character;
+  }
+  return value;
+}
+
+function configuredMarketplaceEntry(marketplaceName) {
+  const headers = new Set([
+    `[marketplaces.${marketplaceName}]`,
+    `[marketplaces."${marketplaceName}"]`,
+    `[marketplaces.'${marketplaceName}']`,
+  ]);
+  let inSection = false;
+  const entry = {};
+  for (const line of readText(CODEX_CONFIG_FILE).split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      inSection = headers.has(trimmed);
+      continue;
+    }
+    if (!inSection || !trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    const separator = trimmed.indexOf("=");
+    if (separator === -1) {
+      continue;
+    }
+    entry[trimmed.slice(0, separator).trim()] = tomlBasicString(trimmed.slice(separator + 1));
+  }
+  return entry;
+}
+
+function isSameConfiguredGitSource(marketplaceConfig) {
+  const existing = configuredMarketplaceEntry(marketplaceConfig.marketplaceName);
+  return existing.source_type === "git" && existing.source === marketplaceConfig.source;
+}
+
 async function addMarketplaceThroughCodex({ source, refName, sparsePaths }) {
   const params = { source };
   if (refName) {
@@ -182,6 +244,37 @@ async function addMarketplaceThroughCodex({ source, refName, sparsePaths }) {
     method: "marketplace/add",
     params,
   });
+}
+
+async function refreshConfiguredGitMarketplace(marketplaceName) {
+  let result;
+  try {
+    result = await callCodexAppServer({
+      cwd: PACKAGE_ROOT,
+      method: "marketplace/upgrade",
+      params: { marketplaceName },
+    });
+  } catch (error) {
+    console.error(
+      `Warning: unable to refresh marketplace ${marketplaceName}: ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+    return;
+  }
+  const errors = Array.isArray(result?.errors) ? result.errors : [];
+  if (errors.length === 0) {
+    return;
+  }
+  const detail = errors
+    .map((error) => error?.message)
+    .filter(Boolean)
+    .join("; ");
+  console.error(
+    `Warning: unable to refresh marketplace ${marketplaceName}: ${
+      detail || "marketplace upgrade reported an error"
+    }`
+  );
 }
 
 async function installPluginThroughCodex(marketplacePath) {
@@ -232,8 +325,12 @@ async function installOrUpdate() {
   const marketplaceConfig = resolveInstallerMarketplaceConfig();
   const hooksChanged = configureNativePluginHooks();
   cleanupLegacyLocalInstall();
+  const refreshGitMarketplace = isSameConfiguredGitSource(marketplaceConfig);
 
   const marketplace = await addMarketplaceThroughCodex(marketplaceConfig);
+  if (refreshGitMarketplace && marketplace?.alreadyAdded === true) {
+    await refreshConfiguredGitMarketplace(marketplaceConfig.marketplaceName);
+  }
   const marketplacePath = path.join(
     marketplace.installedRoot,
     ".agents",
