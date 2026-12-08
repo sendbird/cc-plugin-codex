@@ -15,12 +15,15 @@ import {
   enrichJob,
   readJobProgressPreview,
   buildStatusSnapshot,
+  cancelResolvedJob,
+  resolveCancelableJob,
   resolveResultJob,
   DEFAULT_MAX_STATUS_JOBS,
   DEFAULT_MAX_PROGRESS_LINES,
 } from "../scripts/lib/job-control.mjs";
 import {
   clearCurrentSession,
+  readJobFile,
   setCurrentSession,
   writeJobFile,
   resolveJobsDir,
@@ -401,5 +404,143 @@ describe("resolveResultJob", () => {
     assert.equal(resolved.state, "active");
     assert.equal(resolved.job.id, jobIds[1]);
     assert.equal(resolved.job.status, "queued");
+  });
+});
+
+describe("resolveCancelableJob", () => {
+  it("selects a cancel_failed job by id and as the default target", () => {
+    const repoDir = createTempGitRepo();
+    try {
+      writeJobFile(repoDir, "retry-by-id", {
+        id: "retry-by-id",
+        status: "cancel_failed",
+        pid: 4242,
+        pidIdentity: "recorded-identity",
+        createdAt: "2026-04-03T09:00:00Z",
+      });
+      writeJobFile(repoDir, "still-running", {
+        id: "still-running",
+        status: "running",
+        pid: 7,
+        pidIdentity: "other",
+        createdAt: "2026-04-03T08:00:00Z",
+      });
+
+      const byId = resolveCancelableJob(repoDir, "retry-by-id");
+      assert.equal(byId.job.id, "retry-by-id");
+      assert.equal(byId.job.status, "cancel_failed");
+      assert.throws(
+        () => resolveCancelableJob(repoDir, ""),
+        /Multiple Claude Code jobs are active/
+      );
+
+      fs.unlinkSync(path.join(resolveJobsDir(repoDir), "still-running.json"));
+      const byDefault = resolveCancelableJob(repoDir, "");
+      assert.equal(byDefault.job.id, "retry-by-id");
+      assert.equal(byDefault.job.status, "cancel_failed");
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("cancelResolvedJob", () => {
+  function gone() {
+    return Object.assign(new Error("gone"), { code: "ESRCH" });
+  }
+
+  function writeFailedCancel(repoDir, id) {
+    writeJobFile(repoDir, id, {
+      id,
+      status: "cancel_failed",
+      pid: 4242,
+      pidIdentity: "recorded-identity",
+      pgid: 4242,
+      title: "Review",
+      createdAt: "2026-04-03T09:00:00Z",
+    });
+  }
+
+  async function retry(repoDir, reference) {
+    const signals = [];
+    const { workspaceRoot, job } = resolveCancelableJob(repoDir, reference);
+    const outcome = await cancelResolvedJob(workspaceRoot, job, {
+      platform: "linux",
+      groupWaitMs: 0,
+      validateProcessIdentityImpl: () => true,
+      killImpl: (target, signal) => {
+        signals.push([target, signal]);
+        if (signal === 0) throw gone();
+      },
+    });
+    return { outcome, signals, stored: readJobFile(workspaceRoot, job.id) };
+  }
+
+  it("retries cancel_failed by id and by default, signaling the process group", async () => {
+    const repoDir = createTempGitRepo();
+    try {
+      writeFailedCancel(repoDir, "retry-by-id");
+      writeJobFile(repoDir, "still-running", {
+        id: "still-running",
+        status: "running",
+        pid: 7,
+        pidIdentity: "other",
+        createdAt: "2026-04-03T08:00:00Z",
+      });
+      const byId = await retry(repoDir, "retry-by-id");
+      assert.equal(byId.outcome.finalStatus, "cancelled");
+      assert.deepEqual(byId.signals[0], [-4242, "SIGTERM"]);
+      assert.equal(byId.stored.status, "cancelled");
+      assert.equal(byId.stored.pid, null);
+      assert.equal(readJobFile(repoDir, "still-running").status, "running");
+
+      writeFailedCancel(repoDir, "retry-default");
+      fs.unlinkSync(path.join(resolveJobsDir(repoDir), "still-running.json"));
+      fs.unlinkSync(path.join(resolveJobsDir(repoDir), "retry-by-id.json"));
+      const byDefault = await retry(repoDir, "");
+      assert.equal(byDefault.outcome.finalStatus, "cancelled");
+      assert.equal(byDefault.stored.id, "retry-default");
+      assert.deepEqual(byDefault.signals[0], [-4242, "SIGTERM"]);
+      assert.equal(byDefault.stored.status, "cancelled");
+      assert.equal(byDefault.stored.pid, null);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("records a gone process as cancelled and keeps the pid when the signal is denied", async () => {
+    const repoDir = createTempGitRepo();
+    try {
+      writeFailedCancel(repoDir, "already-gone");
+      const { workspaceRoot, job } = resolveCancelableJob(repoDir, "already-gone");
+      const goneOutcome = await cancelResolvedJob(workspaceRoot, job, {
+        platform: "linux",
+        validateProcessIdentityImpl: () => true,
+        killImpl: () => {
+          throw gone();
+        },
+      });
+      assert.equal(goneOutcome.finalStatus, "cancelled");
+      assert.equal(goneOutcome.note, "Process not found");
+      assert.equal(readJobFile(workspaceRoot, "already-gone").pid, null);
+
+      writeFailedCancel(repoDir, "still-denied");
+      const denied = resolveCancelableJob(repoDir, "still-denied");
+      const deniedOutcome = await cancelResolvedJob(denied.workspaceRoot, denied.job, {
+        platform: "linux",
+        validateProcessIdentityImpl: () => true,
+        killImpl: () => {
+          throw Object.assign(new Error("denied"), { code: "EPERM" });
+        },
+      });
+      assert.equal(deniedOutcome.finalStatus, "cancel_failed");
+      assert.equal(deniedOutcome.reportJob.status, "cancel_failed");
+      const stored = readJobFile(repoDir, "still-denied");
+      assert.equal(stored.status, "cancel_failed");
+      assert.equal(stored.pid, 4242);
+      assert.equal(stored.pgid, 4242);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 });

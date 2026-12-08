@@ -42,7 +42,6 @@ import {
   runClaudeTurn,
   runClaudeReview,
   runClaudeAdversarialReview,
-  cancelClaudeProcess,
   resolveConfiguredEffort,
   resolveConfiguredModel,
   SANDBOX_READ_ONLY_TOOLS,
@@ -87,17 +86,15 @@ import {
   recordJobOwner,
   JOB_RESERVATION_SUFFIX,
   resolveJobsDir,
-  resolveJobLogFile,
   sanitizeId,
   setCurrentSession,
   setConfig,
-  transitionJob,
   writeJobFile,
-  cleanupOldJobs,
 } from "./lib/state.mjs";
 import {
   buildSingleJobSnapshot,
   buildStatusSnapshot,
+  cancelResolvedJob,
   readStoredJob,
   resolveCancelableJob,
   resolveResultJob,
@@ -1965,98 +1962,24 @@ async function handleCancel(argv) {
   const cwd = resolveCommandCwd(options);
   const reference = positionals[0] ?? "";
   const { workspaceRoot, job } = resolveCancelableJob(cwd, reference);
-
-  // CAS first, then read the kill target from the locked record.
-  const transition = transitionJob(
-    workspaceRoot,
-    job.id,
-    ["running", "queued"],
-    "cancelling"
-  );
-  if (!transition.transitioned) {
-    const status = transition.previousStatus;
+  const outcome = await cancelResolvedJob(workspaceRoot, job);
+  if (!outcome.transitioned) {
     outputCommandResult(
-      { jobId: job.id, status },
-      `Job ${job.id} is already ${status}.\n`,
+      { jobId: job.id, status: outcome.previousStatus },
+      `Job ${job.id} is already ${outcome.previousStatus}.\n`,
       options.json
     );
     return;
   }
 
-  // pid is the claude group. With no claude yet, the owner is the kill target.
-  // Jobs from before ownerPid stored that process in pid.
-  const current = transition.job;
-  const claudePid = Number.isFinite(current.pid) && current.pid > 0 ? current.pid : null;
-  const ownerPid = Number.isFinite(current.ownerPid) && current.ownerPid > 0
-    ? current.ownerPid
-    : null;
-  const pid = claudePid ?? ownerPid;
-  const pidIdentity = claudePid != null
-    ? (current.pidIdentity ?? null)
-    : (current.ownerPidIdentity ?? null);
-  /** @type {{ cancelled: boolean, note?: string }} */
-  let cancelResult = { cancelled: true, note: "No PID to cancel" };
-  const jobLogFile = resolveJobLogFile(workspaceRoot, job.id);
-
-  if (pid && Number.isFinite(pid)) {
-    if (!pidIdentity) {
-      cancelResult = {
-        cancelled: false,
-        note: "Refusing to cancel a stored process without a PID identity.",
-      };
-    } else {
-      cancelResult = await cancelClaudeProcess(pid, pidIdentity);
-    }
-    appendLogLine(
-      jobLogFile,
-      cancelResult.cancelled
-        ? `Process cancelled.${cancelResult.note ? ` ${cancelResult.note}` : ""}`
-        : `Cancel attempt failed.${cancelResult.note ? ` ${cancelResult.note}` : ""}`
-    );
-  }
-
-  // Determine final status based on actual cancellation result
-  const completedAt = nowIso();
-  const finalStatus = cancelResult.cancelled ? "cancelled" : "cancel_failed";
-
-  // CAS: cancelling → cancelled/cancel_failed
-  if (finalStatus === "cancelled") {
-    transitionJob(workspaceRoot, job.id, ["cancelling"], "cancelled", {
-      completedAt,
-      errorMessage: "Cancelled by user.",
-      pid: null,
-      pidIdentity: null,
-      ownerPid: null,
-      ownerPidIdentity: null,
-    });
-  } else {
-    // cancel_failed: PRESERVE PID/PGID for manual cleanup
-    transitionJob(workspaceRoot, job.id, ["cancelling"], "cancel_failed", {
-      completedAt,
-      errorMessage: `Cancel failed: ${cancelResult.note ?? "process group still alive"}`,
-      note: cancelResult.note ?? null,
-      pgid: pid, // Preserve for manual kill hint
-      // Keep pid/pidIdentity for recovery
-    });
-  }
-
-  appendLogLine(jobLogFile, `Cancel result: ${finalStatus}`);
-  cleanupOldJobs(workspaceRoot);
-
-  const nextJob = {
-    ...job,
-    status: finalStatus,
-    phase: finalStatus,
-    note: cancelResult.note ?? null,
-  };
   const payload = {
     jobId: job.id,
-    status: finalStatus,
+    status: outcome.finalStatus,
     title: job.title,
-    note: cancelResult.note,
+    note: outcome.note,
   };
 
-  outputCommandResult(payload, renderCancelReport(nextJob), options.json);
+  outputCommandResult(payload, renderCancelReport(outcome.reportJob), options.json);
 }
 
 // ---------------------------------------------------------------------------
