@@ -39,6 +39,7 @@ import {
 import {
   getClaudeAvailability,
   getClaudeAuthStatus,
+  assertSettingSourcesSupported,
   branchReviewVersionWarning,
   runClaudeTurn,
   runClaudeReview,
@@ -552,6 +553,18 @@ function checkHooksStatus() {
 }
 
 function ensureClaudeReady(cwd, settingSources) {
+  let claudeVersion;
+  if (settingSources) {
+    const availability = getClaudeAvailability(cwd);
+    if (!availability.available) {
+      throw new Error(
+        "Claude Code CLI is not installed or is missing required runtime support. Install it, then rerun `$cc:setup`."
+      );
+    }
+    assertSettingSourcesSupported(availability.detail);
+    claudeVersion = availability.detail;
+  }
+
   const authStatus = getClaudeAuthStatus(cwd, settingSources ? { settingSources } : {});
   if (!authStatus.available) {
     throw new Error(
@@ -570,6 +583,7 @@ function ensureClaudeReady(cwd, settingSources) {
       "Claude Code CLI is not authenticated. Run `claude auth login` and retry."
     );
   }
+  return claudeVersion;
 }
 
 function buildSetupReport(
@@ -824,7 +838,7 @@ async function executeReviewRun(request) {
   const focusText = request.focusText?.trim() ?? "";
   const reviewName = request.reviewName ?? "Review";
   const projectSettings = settingSourcesForRun(repoRoot, target.mode);
-  ensureClaudeReady(request.cwd, projectSettings.settingSources);
+  const claudeVersion = ensureClaudeReady(request.cwd, projectSettings.settingSources);
 
   if (reviewName === "Review") {
     // Standard review via Claude CLI — read-only sandbox + ephemeral worktree.
@@ -845,6 +859,7 @@ async function executeReviewRun(request) {
             permissionMode: "dontAsk",
             settingsFile: sandboxSettingsFile,
             settingSources: projectSettings.settingSources,
+            claudeVersion,
             mcpConfigFile,
             strictMcpConfig: true,
           });
@@ -919,6 +934,7 @@ async function executeReviewRun(request) {
             permissionMode: "dontAsk",
             settingsFile: sandboxSettingsFile,
             settingSources: projectSettings.settingSources,
+            claudeVersion,
             mcpConfigFile,
             strictMcpConfig: true,
           }
@@ -1033,8 +1049,9 @@ async function executeTaskRun(request) {
   }
   const workspaceRoot = repoRoot ?? request.cwd;
   const projectSettings = request.projectSettings ?? settingSourcesForRun(repoRoot, "task");
+  let claudeVersion = request.claudeVersion;
   if (!request.claudeReady) {
-    ensureClaudeReady(request.cwd, projectSettings.settingSources);
+    claudeVersion = ensureClaudeReady(request.cwd, projectSettings.settingSources);
   }
 
   const taskMetadata = buildTaskRunMetadata({
@@ -1077,6 +1094,7 @@ async function executeTaskRun(request) {
   try {
     result = await runClaudeTurn(workspaceRoot, prompt, {
       ...claudeOptions,
+      claudeVersion,
       onProgress: request.onProgress,
       onSpawn: request.onSpawn,
     });
@@ -1323,7 +1341,8 @@ function buildTaskRequest({
   resumeLast,
   resumeSessionId,
   jobId,
-  markViewedOnSuccess
+  markViewedOnSuccess,
+  claudeVersion
 }) {
   return {
     cwd,
@@ -1334,7 +1353,9 @@ function buildTaskRequest({
     resumeLast,
     resumeSessionId,
     jobId,
-    markViewedOnSuccess
+    markViewedOnSuccess,
+    claudeVersion,
+    claudeReady: true
   };
 }
 
@@ -1712,7 +1733,7 @@ async function handleTask(argv) {
     if (error?.code !== "ENOENT") throw error;
   }
   const taskProjectSettings = settingSourcesForRun(taskRepoRoot, "task");
-  ensureClaudeReady(cwd, taskProjectSettings.settingSources);
+  const claudeVersion = ensureClaudeReady(cwd, taskProjectSettings.settingSources);
 
   const write = Boolean(options.write);
   const ownerSessionId = resolveOwnerSessionId(options["owner-session-id"]);
@@ -1758,7 +1779,8 @@ async function handleTask(argv) {
         resumeLast,
         resumeSessionId,
         jobId: job.id,
-        markViewedOnSuccess
+        markViewedOnSuccess,
+        claudeVersion
       });
       const { payload } = enqueueBackgroundTask(cwd, job, request);
       outputCommandResult(
@@ -1786,6 +1808,7 @@ async function handleTask(argv) {
           repoRoot: taskRepoRoot,
           projectSettings: taskProjectSettings,
           claudeReady: true,
+          claudeVersion,
         }),
       {
         json: options.json,
