@@ -137,7 +137,13 @@ export async function callCodexAppServer({
       }
       settled = true;
       cleanup();
-      handler(value);
+      // cleanup only signals the child. Wait until it is reaped so a caller
+      // that returns immediately does not leave a zombie.
+      if (child.exitCode != null || child.signalCode != null || child.pid == null) {
+        handler(value);
+        return;
+      }
+      child.once("exit", () => handler(value));
     }
 
     function writeMessage(message) {

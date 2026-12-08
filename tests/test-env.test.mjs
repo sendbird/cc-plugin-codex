@@ -22,6 +22,7 @@ test("every node --test script preloads the no-system-git guard", () => {
   assert.ok(testScripts.length > 0);
   for (const [name, command] of testScripts) {
     assert.match(command, /--import \.\/tests\/support\/no-system-git\.mjs/, `${name} must preload no-system-git.mjs`);
+    assert.match(command, /--import \.\/tests\/support\/track-test-children\.mjs/, `${name} must preload track-test-children.mjs`);
   }
 });
 
