@@ -172,10 +172,6 @@ function createEnvironment() {
       CODEX_HOME: codexHome,
       HOME: homeDir,
       USERPROFILE: homeDir,
-      // Codex runs git for its bundled marketplace; skip the system credential
-      // helper so macOS keychain prompts never appear for the throwaway HOME.
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_TERMINAL_PROMPT: "0",
       FAKE_CLAUDE_LOG: claudeLogFile,
       PATH: `${binDir}${path.delimiter}${process.env.PATH || ""}`,
     },
@@ -1039,9 +1035,9 @@ function startMockProvider({
               spawnMessage ??
               "You are a transient forwarding worker for Claude Code rescue.\n" +
               "Run exactly one shell command.\n" +
-              "Run that command as one blocking foreground shell-tool call, not as a background terminal or session.\n" +
-              "Do not request a shell session id, poll a shell session later, or return before the command exits.\n" +
-              "If the shell tool is exec_command, call it once in non-interactive mode and wait for exit in that same call.\n" +
+              "Run that command in the foreground, not as a background terminal or session.\n" +
+              "Do not start a second command or a detached process, and do not return before the command exits.\n" +
+              "If the shell tool is exec_command, call it in non-interactive mode with the longest yield_time_ms it allows; if it returns a session id before the command exits, keep waiting on that same session with write_stdin and empty chars until it exits.\n" +
               "Use sandbox_permissions: \"require_escalated\" with a justification that allows the Claude Code companion to contact the Claude API. Do not first try the companion command in the default network-disabled sandbox.\n" +
               "Return only that command's stdout text exactly.\n" +
               "Ignore stderr progress chatter such as [cc] lines.\n" +
@@ -1078,15 +1074,15 @@ function startMockProvider({
               "spawned child turn should receive the forwarding contract"
             );
             assert.ok(
-              bodyText.includes("blocking foreground shell-tool call, not as a background terminal or session"),
+              bodyText.includes("in the foreground, not as a background terminal or session"),
               "built-in child should be told not to launch a background terminal/session"
             );
             assert.ok(
-              bodyText.includes("Do not request a shell session id, poll a shell session later, or return before the command exits."),
+              bodyText.includes("Do not start a second command or a detached process, and do not return before the command exits."),
               "built-in child should be told not to return a shell session before the command exits"
             );
             assert.ok(
-              bodyText.includes("If the shell tool is exec_command, call it once in non-interactive mode and wait for exit in that same call."),
+              bodyText.includes("If the shell tool is exec_command, call it in non-interactive mode with the longest yield_time_ms it allows; if it returns a session id before the command exits, keep waiting on that same session with write_stdin and empty chars until it exits."),
               "built-in child should be told how to use exec_command without backgrounding"
             );
             assert.ok(
@@ -1508,9 +1504,9 @@ describe("Codex rescue-skill E2E", () => {
         `node ${JSON.stringify(COMPANION_SCRIPT)} task --fresh --job-id ${JSON.stringify(reservedJobId)} --view-state defer ${JSON.stringify(taskPrompt)}`,
       expectedChildNeedles: ["--view-state defer", "--job-id", reservedJobId],
       expectedParentNeedles: [
-        "blocking foreground shell-tool call, not as a background terminal/session",
-        "do not request a shell session id, poll a shell session later, or return before the companion command exits",
-        "if the available shell tool is `exec_command`, call it once in non-interactive mode and wait for command exit in that same call",
+        "in the foreground, not as a background terminal/session",
+        "do not start a second command or a detached process, and do not return before the companion command exits",
+        "if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits",
       ],
       notificationMessage,
     });
@@ -1955,9 +1951,9 @@ describe("Codex direct-skill E2E", () => {
         "background-routing-context --kind review --json",
         "--owner-session-id <owner-session-id>",
         "Never satisfy background review by running the companion command itself with shell backgrounding",
-        "blocking foreground shell-tool call, not as a background terminal/session",
-        "do not request a shell session id, poll a shell session later, or return before the companion command exits",
-        "if the available shell tool is `exec_command`, call it once in non-interactive mode and wait for command exit in that same call",
+        "in the foreground, not as a background terminal/session",
+        "do not start a second command or a detached process, and do not return before the companion command exits",
+        "if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits",
         "allow one extra `send_input` call after a successful shell result",
         "must target the provided parent thread id",
         "do not silently drop the completion notification path from the child prompt",
@@ -1980,9 +1976,9 @@ describe("Codex direct-skill E2E", () => {
         "You are a pure forwarder for a background Claude Code review job.\n" +
         "Do not inspect the repo, do not review anything yourself, and do not add commentary.\n" +
         "Run exactly one shell command and capture only the stdout-equivalent final result text from that command, ignoring stderr progress chatter like [cc] lines.\n" +
-        "Run that command as one blocking foreground shell-tool call, not as a background terminal or session.\n" +
-        "Do not request a shell session id, poll a shell session later, or return before the command exits.\n" +
-        "If the shell tool is exec_command, call it once in non-interactive mode and wait for exit in that same call.\n" +
+        "Run that command in the foreground, not as a background terminal or session.\n" +
+        "Do not start a second command or a detached process, and do not return before the command exits.\n" +
+        "If the shell tool is exec_command, call it in non-interactive mode with the longest yield_time_ms it allows; if it returns a session id before the command exits, keep waiting on that same session with write_stdin and empty chars until it exits.\n" +
         "Use sandbox_permissions: \"require_escalated\" with the justification Allow the Claude Code companion to contact the Claude API for this requested review. Do not first try the companion command in the default network-disabled sandbox.\n" +
         "If the command succeeds and a parent thread id is available, call send_input({ target: <parent-thread-id>, message: <steering-message> }) once before finishing: " +
         JSON.stringify(notificationMessage) + "\n" +
@@ -2168,9 +2164,9 @@ describe("Codex direct-skill E2E", () => {
         "background-routing-context --kind review --json",
         "--owner-session-id <owner-session-id>",
         "Never satisfy background adversarial review by running the companion command itself with shell backgrounding",
-        "blocking foreground shell-tool call, not as a background terminal/session",
-        "do not request a shell session id, poll a shell session later, or return before the companion command exits",
-        "if the available shell tool is `exec_command`, call it once in non-interactive mode and wait for command exit in that same call",
+        "in the foreground, not as a background terminal/session",
+        "do not start a second command or a detached process, and do not return before the companion command exits",
+        "if the available shell tool is `exec_command`, call it in non-interactive mode with the longest `yield_time_ms` it allows; if it returns a session id before the command exits, keep waiting on that same session with `write_stdin` and empty `chars` until it exits",
         "allow one extra `send_input` call after a successful shell result",
         "must target the provided parent thread id",
         "do not silently drop the completion notification path from the child prompt",
@@ -2194,9 +2190,9 @@ describe("Codex direct-skill E2E", () => {
         "You are a pure forwarder for a background Claude Code adversarial review job.\n" +
         "Do not inspect the repo, do not review anything yourself, and do not add commentary.\n" +
         "Run exactly one shell command and capture only the stdout-equivalent final result text from that command, ignoring stderr progress chatter like [cc] lines.\n" +
-        "Run that command as one blocking foreground shell-tool call, not as a background terminal or session.\n" +
-        "Do not request a shell session id, poll a shell session later, or return before the command exits.\n" +
-        "If the shell tool is exec_command, call it once in non-interactive mode and wait for exit in that same call.\n" +
+        "Run that command in the foreground, not as a background terminal or session.\n" +
+        "Do not start a second command or a detached process, and do not return before the command exits.\n" +
+        "If the shell tool is exec_command, call it in non-interactive mode with the longest yield_time_ms it allows; if it returns a session id before the command exits, keep waiting on that same session with write_stdin and empty chars until it exits.\n" +
         "Use sandbox_permissions: \"require_escalated\" with the justification Allow the Claude Code companion to contact the Claude API for this requested review. Do not first try the companion command in the default network-disabled sandbox.\n" +
         "If the command succeeds and a parent thread id is available, call send_input({ target: <parent-thread-id>, message: <steering-message> }) once before finishing: " +
         JSON.stringify(notificationMessage) + "\n" +

@@ -27,8 +27,9 @@
 - Report an old Claude Code as unsupported before a user-only auth failure on an isolated review or task. (#147)
 - `$cc:cancel` requests escalated sandbox permissions so it can signal the Claude process. Inside the Codex sandbox it previously failed with `EPERM`, which v1.5.0 misreported as cancelled. An `EPERM` failure stays `cancel_failed`, keeps the pid, and says to rerun with escalated permissions. (#148)
 - `npx cc-plugin-codex install` and `update` refresh an already added git marketplace before installing, so update no longer reinstalls a stale snapshot. They also re-trust this plugin's own native hooks, which Codex CLI 0.174.0 marks Modified after any plugin file change. A refresh or trust failure warns and does not fail the install. Updates applied through the marketplace UI still need `$cc:setup`. (#148)
+- Review, adversarial-review, and rescue forwarding children wait on the same `exec_command` session with `write_stdin` until the companion exits. Codex 0.174 caps one `exec_command` wait at 30 seconds, and the old "wait in that same call" rule let a background rescue longer than that end without running Claude after the parent had already reported it as started. A foreground result spread across several waits is joined without the shell tool's chunk headers.
 - Unit tests run under a throwaway `HOME` so they no longer write fixture state into the real Codex home (#129). Direct-skill end-to-end fixtures advance from observed tool receipts instead of HTTP request counts, so native background traffic cannot consume a foreground step (#113). Neither change affects runtime behavior.
-- Update development dependencies: ESLint 10.8.1 to 10.15.0 (#135), `@types/node` 26.2.0 to 26.6.6 (#130), `globals` 17.11.0 to 17.14.0 (#131), and `actions/setup-node` 7.0.0 to 7.1.0 (#121).
+- Update development dependencies and the lockfile for the `cross-spawn` and `minimatch` advisories: ESLint 10.8.1 to 10.15.0 (#135), `@types/node` 26.2.0 to 26.6.6 (#130), `globals` 17.11.0 to 17.14.0 (#131), and `actions/setup-node` 7.0.0 to 7.1.0 (#121).
 
 ## v1.5.0
 
