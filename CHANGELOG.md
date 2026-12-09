@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.1.0
+
+### Features
+
+- Add `$cc:transfer`. It reads the current Codex thread (`CODEX_THREAD_ID`, or `--thread <id>`), writes a markdown handoff under the plugin data `transfers/` directory, and creates one tool-less Claude Code session you resume with `cd <cwd> && claude --resume <uuid>`. The handoff is the session's first user message, so it survives a resume. It keeps user and agent text plus one-line tool summaries, drops tool output, and keeps the newest turns within 48,000 characters, reporting how many earlier turns were omitted. Creating the session makes one short Claude call that uses the same model, effort, and project-settings isolation as rescue. `--model` and `--effort` override them. (#155)
+
+### Fixes
+
+- Codex app-server calls made by `$cc:setup`, `install`, and `update` wait until the app-server process exits. A process that ignores SIGTERM is killed after 2 seconds, so no app-server process is left running. (#153)
+
+### Docs and tests
+
+- The README is shorter and matches the current commands and flags. (#155)
+- Add a release live-smoke checklist for real Codex and Claude in `docs/release-checklist.md`. (#159)
+- Tests: the e2e fake Claude reports 2.1.281, and a 1 s exec yield keeps the same session until a 3 s command exits. (#152)
+- Tests: a test file fails if a child process it started is still alive at the end. (#153)
+- Tests: macOS CI runs unescalated companion commands, including cancel, under the Codex workspace-write seatbelt. (#154)
+- Tests: Codex e2e dispatches `UserPromptSubmit` and `Stop`, and still checks `SessionEnd`. (#156)
+- Tests: Windows CI runs a companion integration through a `claude.exe` shim that launches the fake Claude with `node.exe`. (#158)
+- Tests: a git marketplace served over a delayed HTTP remote installs, then updates to the new head with `marketplace.json` intact. (#157)
+
+Updating changes the plugin bundle, so Codex marks this plugin's hooks as modified. `npx cc-plugin-codex update` trusts them again. After any other update path, run `$cc:setup`.
+
 ## v2.0.0
 
 ### Breaking changes
