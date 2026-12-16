@@ -21,6 +21,7 @@ Foreground contract:
   - `adversarial-review --view-state on-success ...`
 - Run the companion command with `sandbox_permissions: "require_escalated"` and the justification `Allow the Claude Code companion to contact the Claude API for this requested review.` Do not first try the companion command in the default network-disabled sandbox.
 - Return companion stdout faithfully and do not add review execution commentary around it.
+- A review that fails, or that ends without a final answer, exits non-zero and its stdout starts with `Claude Code did not finish this review.` (after the project-settings note, when there is one). Relay that line. It is not a review without findings.
 
 Background contract:
 - Use `background-routing-context --kind review --json` before spawning the forwarding child.

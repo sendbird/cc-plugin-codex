@@ -414,6 +414,21 @@ describe("validateTurnCompletion", () => {
     assert.equal(result.exitCode, 1);
   });
 
+  it("gives the terminal event's errors as the reason for a failed turn", () => {
+    const parser = new StreamParser();
+    parser.feed(
+      JSON.stringify({
+        type: "result",
+        subtype: "error_max_turns",
+        is_error: true,
+        errors: ["Reached maximum number of turns (5)"],
+      }) + "\n"
+    );
+    const result = validateTurnCompletion(parser.state, 1);
+    assert.equal(result.status, "failed");
+    assert.equal(result.warning, "Reached maximum number of turns (5)");
+  });
+
   it("returns unknown when there are unresolved parse errors", () => {
     const state = { receivedTerminalEvent: true, unresolvedParseErrors: 3, unknownEvents: [] };
     const result = validateTurnCompletion(state, 0);
