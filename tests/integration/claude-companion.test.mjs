@@ -104,6 +104,19 @@ async function main() {
     resumeId ||
     getValue("--session-id") ||
     \`stub-\${sanitize(prompt)}-\${process.pid}\`;
+  if (process.env.CLAUDE_REPLAY) {
+    const replay = JSON.parse(process.env.CLAUDE_REPLAY);
+    for (const text of replay.streamed) {
+      process.stdout.write(JSON.stringify({
+        type: "stream_event",
+        session_id: sessionId,
+        event: { type: "content_block_delta", delta: { type: "text_delta", text } },
+      }) + "\\n");
+    }
+    process.stdout.write(JSON.stringify({ type: "result", session_id: sessionId, ...replay.terminal }) + "\\n");
+    process.exitCode = replay.exit;
+    return;
+  }
   const emitUnknownNoTerminal = /\\bunknown-no-terminal\\b/.test(prompt);
   const resultText = \`completed:\${prompt}\`;
   const structuredResult = jsonSchema
@@ -2612,6 +2625,71 @@ rl.on("line", (line) => {
       const storedJob = readStoredJobById(testEnv, launch.jobId);
       assert.equal(storedJob.status, "failed");
       assert.equal(storedJob.result.codex.status, "unknown");
+    } finally {
+      cleanupTestEnvironment(testEnv);
+    }
+  });
+
+  // Terminal events and exit codes follow what Claude Code 2.1.330 printed
+  // against a local mock of the Messages API. The "blank text" and "structured
+  // output without result text" rows are hand-written. A review counts as done
+  // only when it carries an answer.
+  const reviewApproval = { verdict: "approve", summary: "No risk found.", findings: [], next_steps: [] };
+  const noAnswer = { subtype: "success", is_error: false, result: "" };
+  const reviewOutcomes = [
+    { name: "an answer", streamed: ["Looks fine."], terminal: { ...noAnswer, result: "Looks fine." }, exit: 0, finished: true, shows: "Looks fine." },
+    { name: "a short answer after earlier messages", streamed: ["Reading a.js.", "No issues."], terminal: { ...noAnswer, result: "No issues." }, exit: 0, finished: true, shows: "No issues." },
+    { name: "structured output without result text", only: "adversarial-review", streamed: [], terminal: { ...noAnswer, structured_output: reviewApproval }, exit: 0, finished: true, shows: "Verdict: approve" },
+    { name: "no text at all", streamed: [], terminal: noAnswer, exit: 0, finished: false, shows: "exited without a final answer" },
+    { name: "blank text", streamed: ["\n"], terminal: { ...noAnswer, result: " \n" }, exit: 0, finished: false, shows: "exited without a final answer" },
+    { name: "progress text and no final answer", streamed: ["Let me look at the file."], terminal: noAnswer, exit: 0, finished: false, shows: "exited without a final answer" },
+    { name: "an API error", streamed: [], terminal: { subtype: "success", is_error: true, result: "API Error: 400 mock bad request" }, exit: 1, finished: false, shows: "API Error: 400 mock bad request" },
+    { name: "exhausted structured output retries", only: "adversarial-review", streamed: ["Let me look at the file."], terminal: { subtype: "error_max_structured_output_retries", is_error: true, errors: ["Failed to provide valid structured output after 5 attempts"] }, exit: 1, finished: false, shows: "Failed to provide valid structured output after 5 attempts" },
+  ];
+  for (const command of ["review", "adversarial-review"]) {
+    for (const { name, only, finished, shows, ...replay } of reviewOutcomes) {
+      if (only && only !== command) continue;
+      it(`${command} reports ${name} as ${finished ? "completed" : "failed"}`, () => {
+        const testEnv = createTestEnvironment();
+        try {
+          setupGitWorkspace(testEnv.workspaceDir);
+          fs.writeFileSync(path.join(testEnv.workspaceDir, "notes.md"), "change\n", "utf8");
+
+          const result = spawnSync(
+            process.execPath,
+            [COMPANION_SCRIPT, command, "--cwd", testEnv.workspaceDir, "--view-state", "on-success"],
+            {
+              cwd: PROJECT_ROOT,
+              env: { ...testEnv.env, CLAUDE_REPLAY: JSON.stringify(replay) },
+              encoding: "utf8",
+            }
+          );
+
+          const [job] = listStoredJobs(testEnv);
+          assert.equal(result.status === 0, finished, `exit ${result.status}: ${result.stderr}`);
+          assert.equal(job.status, finished ? "completed" : "failed");
+          assert.equal(Boolean(job.resultViewedAt), finished);
+          assert.equal(result.stdout.startsWith("Claude Code did not finish this review."), !finished);
+          assert.ok(result.stdout.includes(shows), result.stdout);
+        } finally {
+          cleanupTestEnvironment(testEnv);
+        }
+      });
+    }
+  }
+
+  it("keeps a task without a final message completed", () => {
+    const testEnv = createTestEnvironment();
+    try {
+      setupGitWorkspace(testEnv.workspaceDir);
+      const result = runCompanion(["task", "--cwd", testEnv.workspaceDir, "do it"], {
+        env: {
+          ...testEnv.env,
+          CLAUDE_REPLAY: JSON.stringify({ streamed: [], terminal: noAnswer, exit: 0 }),
+        },
+      });
+      assert.match(result.stdout, /did not return a final message/);
+      assert.equal(listStoredJobs(testEnv)[0].status, "completed");
     } finally {
       cleanupTestEnvironment(testEnv);
     }
