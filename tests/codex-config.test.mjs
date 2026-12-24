@@ -185,3 +185,51 @@ it("reports native hook status from [features].hooks alone", () => {
     missing: ["hooks"],
   });
 });
+
+it("adds hooks to an existing features table however it is written", () => {
+  for (const [before, after] of [
+    ["[features]  # my flags\na = true\n", "[features]  # my flags\na = true\nhooks = true\n"],
+    ["[ features ]\n\n[other]\n", "[ features ]\nhooks = true\n\n[other]\n"],
+    ['["features"]\na = true\n\n# other\n[x]\n', '["features"]\na = true\nhooks = true\n\n# other\n[x]\n'],
+    ["features.a = true\n\n[x]\n", "features.a = true\nfeatures.hooks = true\n\n[x]\n"],
+    ["features.hooks = false # off\n", "features.hooks = true # off\n"],
+    ["[features]\r\na = true\r\n", "[features]\r\na = true\r\nhooks = true\r\n"],
+    ["[features.sub]\na = 1\n", "[features.sub]\na = 1\n\n[features]\nhooks = true\n"],
+    [
+      'note = """\n[features]\n\n\n\n"""\n',
+      'note = """\n[features]\n\n\n\n"""\n\n[features]\nhooks = true\n',
+    ],
+  ]) {
+    assert.deepEqual(ensureNativePluginHooksEnabled(before), { changed: true, content: after });
+    assert.equal(nativePluginHooksStatus(after).installed, true);
+    assert.equal(ensureNativePluginHooksEnabled(after).changed, false);
+  }
+});
+
+it("does not read hook flags out of a multi-line string", () => {
+  assert.equal(
+    nativePluginHooksStatus('note = """\n[features]\nhooks = true\n"""\n').installed,
+    false
+  );
+});
+
+it("accepts hooks already enabled in an inline features table", () => {
+  const content = "features = { a = true, hooks = true }\n";
+
+  assert.deepEqual(ensureNativePluginHooksEnabled(content), { changed: false, content });
+  assert.equal(nativePluginHooksStatus(content).installed, true);
+});
+
+it("refuses to edit a features setting it cannot change safely", () => {
+  for (const content of [
+    "features = { a = true }\n",
+    'features = { a = "{ hooks = true }" }\n',
+    "[features.hooks]\na = 1\n",
+    "[[features]]\n",
+    "[features]\n[features] # again\n",
+    "[features]\nhooks = [\n1]\n",
+    'a = """\n',
+  ]) {
+    assert.throws(() => ensureNativePluginHooksEnabled(content), /The file was not changed/);
+  }
+});
