@@ -331,7 +331,7 @@ export function ensureNativePluginHooksEnabled(content) {
     const inTable = statements.filter(
       (entry) => headers.length > 0 && entry.table === headers[0].table
     );
-    const dotted = keys.filter((entry) => entry.table.length === 0);
+    const dotted = features.filter((entry) => !entry.header && entry.table.length === 0);
     if (inTable.length > 0) {
       lines.splice(inTable.at(-1).end + 1, 0, `hooks = true${cr}`);
     } else if (dotted.length > 0) {

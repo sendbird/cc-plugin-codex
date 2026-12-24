@@ -192,6 +192,7 @@ it("adds hooks to an existing features table however it is written", () => {
     ["[ features ]\n\n[other]\n", "[ features ]\nhooks = true\n\n[other]\n"],
     ['["features"]\na = true\n\n# other\n[x]\n', '["features"]\na = true\nhooks = true\n\n# other\n[x]\n'],
     ["features.a = true\n\n[x]\n", "features.a = true\nfeatures.hooks = true\n\n[x]\n"],
+    ["features.a.b = 1\n", "features.a.b = 1\nfeatures.hooks = true\n"],
     ["features.hooks = false # off\n", "features.hooks = true # off\n"],
     ["[features]\r\na = true\r\n", "[features]\r\na = true\r\nhooks = true\r\n"],
     ["[features.sub]\na = 1\n", "[features.sub]\na = 1\n\n[features]\nhooks = true\n"],
