@@ -85,6 +85,22 @@ describe("install-hooks.mjs", () => {
     assert.match(result.stdout, /Enabled native Codex plugin hooks/i);
   });
 
+  it("adds hooks to a features table whose header has a comment", () => {
+    const homeDir = makeTempHome();
+    tempHomes.push(homeDir);
+
+    const configFile = path.join(homeDir, ".codex", "config.toml");
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, "[features]  # my flags\nweb_search = true\n", "utf8");
+
+    runInstallHooks(homeDir);
+
+    assert.equal(
+      fs.readFileSync(configFile, "utf8"),
+      "[features]  # my flags\nweb_search = true\nhooks = true\n"
+    );
+  });
+
   it("removes stale managed global hook commands", () => {
     const homeDir = makeTempHome();
     tempHomes.push(homeDir);
