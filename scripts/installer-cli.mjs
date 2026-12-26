@@ -431,8 +431,13 @@ async function uninstall() {
 
 const { command } = parseArgs(process.argv.slice(2));
 
-if (command === "install" || command === "update") {
-  await installOrUpdate();
-} else {
-  await uninstall();
+try {
+  if (command === "install" || command === "update") {
+    await installOrUpdate();
+  } else {
+    await uninstall();
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
 }
