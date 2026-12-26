@@ -6,10 +6,6 @@
 import { callCodexAppServer } from "./codex-app-server.mjs";
 import { samePath } from "./codex-paths.mjs";
 
-function normalizeTrailingNewline(text) {
-  return `${String(text).replace(/\s*$/, "")}\n`;
-}
-
 const REQUIRED_NATIVE_HOOK_FEATURES = ["hooks"];
 // Upstream Codex retired these feature flags; `codex_hooks` became `hooks` and
 // `plugin_hooks` folded into it. Leaving them set keeps dead keys in user config.
@@ -194,97 +190,178 @@ export async function removeCodexWritableRoots(cwd, writableRoots) {
   return false;
 }
 
+const TOML_KEY = String.raw`(?:[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*"|'[^']*')`;
+const TOML_KEY_PATH = String.raw`${TOML_KEY}(?:\s*\.\s*${TOML_KEY})*`;
+const TOML_HEADER = new RegExp(String.raw`^\s*(\[\[?)\s*(${TOML_KEY_PATH})\s*\]`);
+const TOML_ASSIGNMENT = new RegExp(String.raw`^\s*(${TOML_KEY_PATH})\s*=`);
+
+function splitTomlKeyPath(keyPath) {
+  return keyPath
+    .match(new RegExp(TOML_KEY, "g"))
+    .map((key) => (/^["']/.test(key) ? key.slice(1, -1) : key));
+}
+
+// Find where each table header and key starts and ends, so that text inside
+// multi-line strings and arrays is never read as one.
+function readTomlStatements(lines) {
+  const statements = [];
+  let quote = null;
+  let depth = 0;
+  let table = [];
+  let current = null;
+
+  lines.forEach((line, index) => {
+    const startsStatement = !quote && depth === 0;
+    let commentAt = line.length;
+    let position = 0;
+    while (position < line.length) {
+      if (quote) {
+        const end = quote === '"""' ? /\\.|"{3,}/g : /'{3,}/g;
+        end.lastIndex = position;
+        let match = end.exec(line);
+        while (match?.[0].startsWith("\\")) match = end.exec(line);
+        if (!match) break;
+        quote = null;
+        position = end.lastIndex;
+        continue;
+      }
+      const token = /"""|'''|"(?:\\.|[^"\\])*"|'[^']*'|#|[[\]{}]/g;
+      token.lastIndex = position;
+      const match = token.exec(line);
+      if (!match) break;
+      position = token.lastIndex;
+      if (match[0] === "#") {
+        commentAt = match.index;
+        break;
+      }
+      if (match[0] === '"""' || match[0] === "'''") quote = match[0];
+      else if (match[0] === "[" || match[0] === "{") depth++;
+      else if (match[0] === "]" || match[0] === "}") depth--;
+    }
+
+    if (startsStatement) {
+      const header = line.match(TOML_HEADER);
+      const assignment = header ? null : line.match(TOML_ASSIGNMENT);
+      current = null;
+      if (header) {
+        table = splitTomlKeyPath(header[2]);
+        current = { header: header[1], table, path: table, start: index };
+      } else if (assignment) {
+        const path = [...table, ...splitTomlKeyPath(assignment[1])];
+        const valueAt = assignment[0].length;
+        current = { table, path, start: index, valueAt, commentAt };
+        current.value = line.slice(valueAt, commentAt).trim();
+      }
+      if (current) statements.push(current);
+    } else if (current && !current.header) {
+      current.value += ` ${line.slice(0, commentAt).trim()}`;
+    }
+    if (current) current.end = index;
+  });
+
+  return { statements, unterminated: Boolean(quote) || depth !== 0 };
+}
+
+function inlineTableEnablesHooks(value) {
+  let text = value.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "0");
+  const nested = /(?<=\{.*)\{[^{}]*\}/g;
+  while (nested.test(text)) text = text.replace(nested, "0");
+  return /^\{(?:.*,)?\s*hooks\s*=\s*true\s*[,}]/.test(text);
+}
+
+function unsafeConfigError(reason) {
+  return new Error(
+    `Cannot enable Codex hooks because ${reason} in Codex config.toml. ` +
+      "The file was not changed. Fix it so that features.hooks = true, then rerun."
+  );
+}
+
 export function ensureNativePluginHooksEnabled(content) {
-  const lines = String(content ?? "").split("\n");
-  const next = [];
-  let inFeatures = false;
-  let foundFeatures = false;
-  const found = new Set();
+  const text = String(content ?? "").replace(/\s*$/, "");
+  const cr = String(content ?? "").includes("\r\n") ? "\r" : "";
+  const lines = text ? `${text}${cr}`.split("\n") : [];
+  const { statements, unterminated } = readTomlStatements(lines);
+  const unchanged = { changed: false, content: `${text}${cr}\n` };
+  if (unterminated) {
+    throw unsafeConfigError("a string or bracket is not closed");
+  }
+
+  const features = statements.filter((entry) => entry.path[0] === "features");
+  const headers = features.filter((entry) => entry.header && entry.path.length === 1);
+  if (headers.length > 1 || headers.some((entry) => entry.header === "[[")) {
+    throw unsafeConfigError("[features] is declared more than once or as an array");
+  }
+
+  const whole = features.find((entry) => !entry.header && entry.path.length === 1);
+  if (whole) {
+    if (inlineTableEnablesHooks(whole.value)) return unchanged;
+    throw unsafeConfigError("`features` is written as a single value or inline table");
+  }
+  if (
+    features.some(
+      (entry) => entry.path[1] === "hooks" && (entry.header || entry.path.length > 2)
+    )
+  ) {
+    throw unsafeConfigError("features.hooks is a table");
+  }
+
+  const keys = features.filter((entry) => !entry.header && entry.path.length === 2);
   let changed = false;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      if (inFeatures) {
-        for (const key of REQUIRED_NATIVE_HOOK_FEATURES) {
-          if (!found.has(key)) {
-            next.push(`${key} = true`);
-            found.add(key);
-            changed = true;
-          }
-        }
-      }
-      inFeatures = trimmed === "[features]";
-      foundFeatures ||= inFeatures;
-      next.push(line);
-      continue;
+  let hasHooks = false;
+  for (const entry of keys) {
+    const key = entry.path[1];
+    const required = REQUIRED_NATIVE_HOOK_FEATURES.includes(key);
+    if (!required && !OBSOLETE_NATIVE_HOOK_FEATURES.includes(key)) continue;
+    hasHooks ||= required;
+    if (required && entry.value === "true") continue;
+    if (entry.end !== entry.start) {
+      throw unsafeConfigError(`features.${key} spans several lines`);
     }
-
-    if (inFeatures) {
-      const featureMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\s*=/);
-      const featureKey = featureMatch?.[1] ?? null;
-      if (OBSOLETE_NATIVE_HOOK_FEATURES.includes(featureKey)) {
-        changed = true;
-        continue;
-      }
-      if (REQUIRED_NATIVE_HOOK_FEATURES.includes(featureKey)) {
-        found.add(featureKey);
-        if (trimmed !== `${featureKey} = true`) {
-          next.push(`${featureKey} = true`);
-          changed = true;
-        } else {
-          next.push(line);
-        }
-        continue;
-      }
-    }
-
-    next.push(line);
-  }
-
-  if (inFeatures) {
-    for (const key of REQUIRED_NATIVE_HOOK_FEATURES) {
-      if (!found.has(key)) {
-        next.push(`${key} = true`);
-        changed = true;
-      }
-    }
-  }
-
-  if (!foundFeatures) {
-    if (next.length > 0 && next[next.length - 1].trim() !== "") {
-      next.push("");
-    }
-    next.push("[features]", ...REQUIRED_NATIVE_HOOK_FEATURES.map((key) => `${key} = true`));
+    const line = lines[entry.start];
+    const value = line.slice(entry.valueAt, entry.commentAt);
+    lines[entry.start] = required
+      ? line.slice(0, entry.valueAt) +
+        value.replace(/\S(?:.*\S)?/, "true") +
+        line.slice(entry.commentAt)
+      : null;
     changed = true;
   }
 
+  if (!hasHooks) {
+    const inTable = statements.filter(
+      (entry) => headers.length > 0 && entry.table === headers[0].table
+    );
+    const dotted = features.filter((entry) => !entry.header && entry.table.length === 0);
+    if (inTable.length > 0) {
+      lines.splice(inTable.at(-1).end + 1, 0, `hooks = true${cr}`);
+    } else if (dotted.length > 0) {
+      lines.splice(dotted.at(-1).end + 1, 0, `features.hooks = true${cr}`);
+    } else {
+      if (lines.length > 0 && lines.at(-1).trim() !== "") lines.push(cr);
+      lines.push(`[features]${cr}`, `hooks = true${cr}`);
+    }
+    changed = true;
+  }
+
+  if (!changed) return unchanged;
   return {
     changed,
-    content: normalizeTrailingNewline(next.join("\n").replace(/\n{3,}/g, "\n\n")),
+    content: `${lines.filter((line) => line !== null).join("\n")}\n`,
   };
 }
 
 export function nativePluginHooksStatus(content) {
   const enabled = new Map(REQUIRED_NATIVE_HOOK_FEATURES.map((key) => [key, false]));
-  let inFeatures = false;
+  const { statements } = readTomlStatements(String(content ?? "").split("\n"));
 
-  for (const line of String(content ?? "").split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      inFeatures = trimmed === "[features]";
-      continue;
+  for (const { header, path, value } of statements) {
+    if (header || path[0] !== "features") continue;
+    if (path.length === 1 && inlineTableEnablesHooks(value)) {
+      enabled.set("hooks", true);
     }
-    if (!inFeatures) {
-      continue;
-    }
-    const match = trimmed.match(/^([A-Za-z0-9_.-]+)\s*=\s*(true|false)\s*(?:#.*)?$/i);
-    if (!match) {
-      continue;
-    }
-    const key = match[1] === "codex_hooks" ? "hooks" : match[1];
-    if (enabled.has(key)) {
-      enabled.set(key, match[2].toLowerCase() === "true");
+    const key = path[1] === "codex_hooks" ? "hooks" : path[1];
+    if (path.length === 2 && enabled.has(key) && /^(true|false)$/.test(value)) {
+      enabled.set(key, value === "true");
     }
   }
 
