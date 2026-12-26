@@ -261,6 +261,19 @@ export function renderSetupReport(report) {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
+/**
+ * Put one line above a review that Claude did not finish. Forwarding children
+ * return only stdout, so the exit code alone does not reach the user.
+ */
+export function withUnfinishedReviewNote(rendered, result) {
+  if (result.status === "completed") return rendered;
+  const reason =
+    String(result.warning ?? "").trim() ||
+    String(result.stderr ?? "").trim() ||
+    `Claude Code exited with code ${result.exitCode ?? "unknown"}.`;
+  return `Claude Code did not finish this review. Do not treat the text below as a completed review. Reason: ${reason}\n\n${rendered}`;
+}
+
 export function renderReviewResult(parsedResult, meta) {
   if (!parsedResult.parsed) {
     if (parsedResult.rawOutput) {

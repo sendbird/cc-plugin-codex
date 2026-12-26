@@ -296,6 +296,8 @@ export class StreamParser {
       finalMessage: "",
       structuredOutput: null,
       receivedTerminalEvent: false,
+      hasFinalAnswer: false,
+      terminalErrors: [],
       unknownEvents: [],
       parseErrors: [],
       unresolvedParseErrors: 0,
@@ -337,6 +339,11 @@ export class StreamParser {
           return this._handleSystemEvent(event);
         case "result":
           this.state.receivedTerminalEvent = true;
+          this.state.hasFinalAnswer =
+            typeof event.result === "string" && event.result.trim() !== "";
+          this.state.terminalErrors = Array.isArray(event.errors)
+            ? event.errors.filter((error) => typeof error === "string" && error.trim())
+            : [];
           if (event.result) {
             this.state.finalMessage = mergeTerminalResultText(
               this.state.finalMessage,
@@ -474,7 +481,10 @@ function mergeTerminalResultText(existingText, terminalText) {
 
 export function validateTurnCompletion(state, exitCode) {
   if (exitCode !== 0) {
-    return { status: "failed", exitCode };
+    // Max-turns and structured-output failures carry their reason only in the
+    // terminal event. stderr and the result text are empty.
+    const warning = (state.terminalErrors ?? []).join("; ");
+    return { status: "failed", exitCode, ...(warning ? { warning } : {}) };
   }
   if (state.unresolvedParseErrors > 0) {
     return {
@@ -492,6 +502,27 @@ export function validateTurnCompletion(state, exitCode) {
     // Log but don't fail — protocol drift detection
   }
   return { status: "completed" };
+}
+
+/**
+ * Claude Code exits 0 with an empty `result` when the model's last message has
+ * no text. For a review that is a missing answer, not a review without findings,
+ * even when earlier messages streamed some text. Structured output counts as an
+ * answer. Tasks do not use this: a task can finish its work without a message.
+ */
+export function requireReviewAnswer(result) {
+  if (
+    result.status !== "completed" ||
+    result.hasFinalAnswer ||
+    result.structuredOutput != null
+  ) {
+    return result;
+  }
+  return {
+    ...result,
+    status: "unknown",
+    warning: "Claude Code exited without a final answer.",
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1000,6 +1031,7 @@ export async function runClaudeTurn(cwd, prompt, options = {}) {
         exitCode: code,
         sessionId: parser.state.sessionId,
         finalMessage: parser.state.finalMessage,
+        hasFinalAnswer: parser.state.hasFinalAnswer,
         structuredOutput: parser.state.structuredOutput,
         toolUses: parser.state.toolUses,
         touchedFiles: parser.state.touchedFiles,
@@ -1016,6 +1048,7 @@ export async function runClaudeTurn(cwd, prompt, options = {}) {
         exitCode: -1,
         sessionId: null,
         finalMessage: "",
+        hasFinalAnswer: false,
         structuredOutput: null,
         toolUses: [],
         touchedFiles: [],
@@ -1053,6 +1086,7 @@ export async function runClaudeReview(cwd, prompt, options = {}) {
     exitCode: result.exitCode,
     warning: result.warning,
     result: result.finalMessage,
+    hasFinalAnswer: result.hasFinalAnswer,
     structuredOutput: result.structuredOutput ?? null,
     sessionId: result.sessionId,
     stderr: result.stderr,

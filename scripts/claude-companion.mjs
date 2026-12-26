@@ -44,6 +44,7 @@ import {
   runClaudeTurn,
   runClaudeReview,
   runClaudeAdversarialReview,
+  requireReviewAnswer,
   resolveConfiguredEffort,
   resolveConfiguredModel,
   SANDBOX_READ_ONLY_TOOLS,
@@ -126,7 +127,8 @@ import {
   renderJobStatusReport,
   renderSetupReport,
   renderStatusReport,
-  renderTaskResult
+  renderTaskResult,
+  withUnfinishedReviewNote
 } from "./lib/render.mjs";
 
 const ROOT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -735,6 +737,7 @@ async function executeReviewRun(request) {
     } finally {
       cleanupSandboxSettings(sandboxSettingsFile);
     }
+    result = requireReviewAnswer(result);
 
     const payload = {
       review: reviewName,
@@ -747,14 +750,14 @@ async function executeReviewRun(request) {
         stdout: result.result
       }
     };
-    const rendered = withProjectSettingsNote([
+    const rendered = withProjectSettingsNote(withUnfinishedReviewNote([
       `# Claude Code ${reviewName}`,
       "",
       `Target: ${target.label}`,
       "",
       typeof result.result === "string" ? result.result : JSON.stringify(result.result, null, 2),
       ""
-    ].join("\n"), projectSettings.note);
+    ].join("\n"), result), projectSettings.note);
 
     return {
       exitStatus: resolveClaudeExitStatus(result),
@@ -764,7 +767,7 @@ async function executeReviewRun(request) {
       rendered,
       summary: firstMeaningfulLine(
         typeof result.result === "string" ? result.result : "",
-        `${reviewName} completed.`
+        result.warning ?? `${reviewName} completed.`
       ),
       jobTitle: `Claude Code ${reviewName}`,
       jobClass: "review",
@@ -812,6 +815,8 @@ async function executeReviewRun(request) {
     cleanupSandboxSettings(sandboxSettingsFile);
   }
 
+  result = requireReviewAnswer(result);
+
   const parsed = parseStructuredOutput(
     typeof result.result === "string" && result.result.trim()
       ? result.result
@@ -822,7 +827,7 @@ async function executeReviewRun(request) {
           : JSON.stringify(result.result),
     {
       status: result.status,
-      failureMessage: result.stderr
+      failureMessage: result.stderr || result.warning
     }
   );
 
@@ -859,11 +864,11 @@ async function executeReviewRun(request) {
     threadId: result.sessionId,
     turnId: null,
     payload,
-    rendered: withProjectSettingsNote(renderReviewResult(parsed, {
+    rendered: withProjectSettingsNote(withUnfinishedReviewNote(renderReviewResult(parsed, {
       reviewLabel: reviewName,
       targetLabel: context.target.label,
       reasoningSummary: null
-    }), projectSettings.note),
+    }), result), projectSettings.note),
     summary:
       parsed.parsed?.summary ??
       firstMeaningfulLine(
