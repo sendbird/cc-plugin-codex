@@ -1,5 +1,26 @@
 # Changelog
 
+## v2.2.0
+
+### Behavior changes
+
+- `$cc:review` and `$cc:adversarial-review` fail when Claude Code exits without a final answer. Before, the job was stored as a completed review with a blank body or only progress text. The output of a review that did not finish now starts with one line that gives the reason, and any text Claude wrote is still printed below it. A review whose last message is empty is reported as failed even if Claude wrote findings in an earlier message. Rescue tasks still complete without a closing message. (#166)
+- `install`, `update`, and `$cc:setup` stop without changing `config.toml` when they cannot add `features.hooks` safely: `features` is an inline table without `hooks = true`, `features.hooks` is a table, `[features]` is declared twice or as an array, a string or bracket is left open, or a value to change spans several lines. A file that an earlier version broke with a second `[features]` table is one of these cases. Remove the duplicate table, then rerun. (#169)
+
+### Fixes
+
+- `install`, `update`, and `$cc:setup` no longer add a second `[features]` table when the existing one has a comment after the header, spaces or quotes in the header, or dotted `features.x` keys. TOML does not allow the second table, so Codex could not read the file. Blank lines, CRLF line endings, indentation, and a comment on the `hooks` line are kept. (#169)
+- A review, rescue, or turn-end gate run that reaches its turn limit or its structured-output retries reports the reason Claude Code gives. (#166)
+- `install`, `update`, and `uninstall` print a failure as its message, without a Node.js stack trace. (#171)
+
+### Tests and dependencies
+
+- Tests: the Windows companion tests wait for the background worker to exit before they delete its workspace, which had failed with `EPERM`. (#170)
+- Tests: the rescue end-to-end test accepts the parent's wait between the child's two steps. (#170)
+- Update development dependencies: ESLint 10.15.0 to 10.17.0 (#167), TypeScript 7.0.2 to 7.1.2 (#168), `@types/node` 26.6.6 to 26.6.12 (#165), `globals` 17.14.0 to 17.15.0 (#163), and `actions/setup-node` 7.1.0 to 7.2.0 (#162).
+
+Updating changes the plugin bundle, so Codex marks this plugin's hooks as modified. `npx cc-plugin-codex update` trusts them again. After any other update path, run `$cc:setup`.
+
 ## v2.1.0
 
 ### Features
