@@ -1289,6 +1289,24 @@ describe("installer-cli", () => {
     assert.ok(!fs.existsSync(path.join(homeDir, ".agents", "plugins", "marketplace.json")));
   });
 
+  it("reports a config it cannot edit without a stack trace", () => {
+    const homeDir = makeTempHome();
+    const configFile = path.join(homeDir, ".codex", "config.toml");
+    const config = "[features]\na = true\n\n[features]\nhooks = true\n";
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, config, "utf8");
+
+    const result = spawnSync(
+      process.execPath,
+      [path.join(PROJECT_ROOT, "scripts", "installer-cli.mjs"), "update"],
+      { cwd: PROJECT_ROOT, env: installerChildEnv(homeDir), encoding: "utf8" }
+    );
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^Cannot enable Codex hooks because [^\n]+\n$/);
+    assert.equal(fs.readFileSync(configFile, "utf8"), config);
+  });
+
   it("rejects direct local checkout installs", () => {
     const homeDir = makeTempHome();
     const installDir = path.join(homeDir, ".codex", "plugins", "cc");
