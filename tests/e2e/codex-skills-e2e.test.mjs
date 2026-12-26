@@ -1535,6 +1535,7 @@ describe("Codex rescue-skill E2E", () => {
         ["parent-init", "child-shell", "child-final", "parent-wait", "parent-final"],
         // spawn_agent returns before the child model calls, so the parent wait overlaps the child.
         ["parent-init", "parent-wait", "child-shell", "child-final", "parent-final"],
+        ["parent-init", "child-shell", "parent-wait", "child-final", "parent-final"],
       ];
       assert.ok(
         acceptedPhaseSequences.some(
