@@ -15,6 +15,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { isProcessAlive } from "../../scripts/lib/process.mjs";
 import { createChildEnv } from "../support/child-env.mjs";
 
 const PROJECT_ROOT = path.resolve(fileURLToPath(new URL("../../", import.meta.url)));
@@ -68,6 +69,18 @@ async function waitFor(env, workspaceDir, jobId, predicate) {
   assert.fail(`timed out for ${jobId}: ${JSON.stringify(last)}`);
 }
 
+// The worker writes the terminal record and then exits. Until it is gone,
+// Windows refuses to delete the workspace, because that is the worker's cwd.
+async function waitForWorkerExit(active) {
+  const { ownerPid } = active.storedJob;
+  assert.ok(ownerPid > 0, `no worker pid in ${JSON.stringify(active)}`);
+  const deadline = Date.now() + 20_000;
+  while (isProcessAlive(ownerPid)) {
+    assert.ok(Date.now() < deadline, `worker ${ownerPid} did not exit`);
+    await delay(50);
+  }
+}
+
 describe("windows companion fakes", { skip: process.platform === "win32" ? false : "Windows claude.exe shim only" }, () => {
   it("completes a background task through the claude.exe shim", async () => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "cc-win-fake-"));
@@ -81,10 +94,16 @@ describe("windows companion fakes", { skip: process.platform === "win32" ? false
 
     try {
       const launch = runJson(
-        ["task", "--cwd", workspaceDir, "--background", "--json", "ping delay=80"],
+        ["task", "--cwd", workspaceDir, "--background", "--json", "ping delay=2000"],
         env
       );
       assert.match(launch.jobId, /^task-/);
+      const active = await waitFor(
+        env,
+        workspaceDir,
+        launch.jobId,
+        (payload) => payload.state === "active"
+      );
       const done = await waitFor(
         env,
         workspaceDir,
@@ -92,7 +111,8 @@ describe("windows companion fakes", { skip: process.platform === "win32" ? false
         (payload) => payload.state === "terminal"
       );
       assert.equal(done.job.status, "completed");
-      assert.match(done.storedJob.result.rawOutput, /completed:ping delay=80/);
+      assert.match(done.storedJob.result.rawOutput, /completed:ping delay=2000/);
+      await waitForWorkerExit(active);
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
@@ -113,7 +133,7 @@ describe("windows companion fakes", { skip: process.platform === "win32" ? false
         ["task", "--cwd", workspaceDir, "--background", "--json", "hold delay=8000"],
         env
       );
-      await waitFor(
+      const active = await waitFor(
         env,
         workspaceDir,
         launch.jobId,
@@ -128,6 +148,7 @@ describe("windows companion fakes", { skip: process.platform === "win32" ? false
         (payload) => payload.state === "terminal"
       );
       assert.equal(done.job.status, "cancelled");
+      await waitForWorkerExit(active);
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
