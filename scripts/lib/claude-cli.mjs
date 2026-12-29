@@ -294,6 +294,7 @@ export class StreamParser {
     this.state = {
       sessionId: null,
       finalMessage: "",
+      finalAnswer: "",
       structuredOutput: null,
       receivedTerminalEvent: false,
       hasFinalAnswer: false,
@@ -344,6 +345,7 @@ export class StreamParser {
           this.state.terminalErrors = Array.isArray(event.errors)
             ? event.errors.filter((error) => typeof error === "string" && error.trim())
             : [];
+          this.state.finalAnswer = this.state.hasFinalAnswer ? event.result : "";
           if (event.result) {
             this.state.finalMessage = mergeTerminalResultText(
               this.state.finalMessage,
@@ -1031,6 +1033,7 @@ export async function runClaudeTurn(cwd, prompt, options = {}) {
         exitCode: code,
         sessionId: parser.state.sessionId,
         finalMessage: parser.state.finalMessage,
+        finalAnswer: parser.state.finalAnswer,
         hasFinalAnswer: parser.state.hasFinalAnswer,
         structuredOutput: parser.state.structuredOutput,
         toolUses: parser.state.toolUses,
@@ -1048,6 +1051,7 @@ export async function runClaudeTurn(cwd, prompt, options = {}) {
         exitCode: -1,
         sessionId: null,
         finalMessage: "",
+        finalAnswer: "",
         hasFinalAnswer: false,
         structuredOutput: null,
         toolUses: [],
@@ -1086,6 +1090,7 @@ export async function runClaudeReview(cwd, prompt, options = {}) {
     exitCode: result.exitCode,
     warning: result.warning,
     result: result.finalMessage,
+    finalAnswer: result.finalAnswer,
     hasFinalAnswer: result.hasFinalAnswer,
     structuredOutput: result.structuredOutput ?? null,
     sessionId: result.sessionId,

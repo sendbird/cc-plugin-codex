@@ -165,7 +165,18 @@ function buildStopReviewPrompt(input = {}) {
 // Output parsing
 // ---------------------------------------------------------------------------
 
-function parseStopReviewOutput(rawOutput) {
+function parseStopReviewOutput(rawOutput, finalAnswer = "") {
+  // rawOutput also holds what Claude wrote between tool calls, and that text can
+  // mention either marker. Claude's last message is the verdict when it follows
+  // the contract.
+  const answer = String(finalAnswer ?? "").trim();
+  if (rawOutput !== answer && /^(?:ALLOW|BLOCK):/.test(answer)) {
+    return {
+      ...parseStopReviewOutput(answer),
+      rawOutput: String(rawOutput ?? "").trim(),
+    };
+  }
+
   const text = String(rawOutput ?? "").trim();
   if (!text) {
     return {
@@ -180,12 +191,8 @@ function parseStopReviewOutput(rawOutput) {
   const firstLine = text.split(/\r?\n/, 1)[0].trim();
   const allowIndex = text.indexOf("ALLOW:");
   const blockIndex = text.indexOf("BLOCK:");
-  const markerIndex =
-    allowIndex === -1
-      ? blockIndex
-      : blockIndex === -1
-        ? allowIndex
-        : Math.min(allowIndex, blockIndex);
+  // Both markers without a clear verdict: do not let the turn through.
+  const markerIndex = blockIndex === -1 ? allowIndex : blockIndex;
   const contractText = markerIndex >= 0 ? text.slice(markerIndex).trim() : text;
   const contractFirstLine = contractText.split(/\r?\n/, 1)[0].trim();
 
@@ -270,7 +277,7 @@ async function runStopReview(cwd, input = {}, launch = {}) {
     }
 
     return {
-      ...parseStopReviewOutput(result.result),
+      ...parseStopReviewOutput(result.result, result.finalAnswer),
       claudeStatus: result.status ?? null,
       claudeExitCode: Number.isInteger(result.exitCode) ? result.exitCode : null,
       claudeWarning: result.warning ?? null,

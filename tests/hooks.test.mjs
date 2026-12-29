@@ -79,6 +79,22 @@ if (process.env.CLAUDE_MCP_CONFIG_FILE) {
     }) + "\\n");
     process.exit(0);
   }
+  if (process.env.CLAUDE_REVIEW_MESSAGES) {
+    const messages = JSON.parse(process.env.CLAUDE_REVIEW_MESSAGES);
+    for (const text of messages) {
+      process.stdout.write(JSON.stringify({
+        type: "stream_event",
+        session_id: "hook-session-result",
+        event: { delta: { type: "text_delta", text } }
+      }) + "\\n");
+    }
+    process.stdout.write(JSON.stringify({
+      type: "result",
+      session_id: "hook-session-result",
+      result: messages[messages.length - 1]
+    }) + "\\n");
+    process.exit(0);
+  }
   if (process.env.CLAUDE_UNEXPECTED_RESULT === "1") {
     process.stdout.write(JSON.stringify({
       type: "result",
@@ -1340,6 +1356,74 @@ describe("hooks", () => {
       cleanupHookEnvironment(testEnv);
     }
   });
+
+  for (const { name, messages, status, firstLine } of [
+    {
+      name: "blocks when an earlier message mentions ALLOW",
+      messages: ["This could be ALLOW: it is a small change. Checking the callers.", "BLOCK: a caller still reads the column"],
+      status: "blocked",
+      firstLine: "BLOCK: a caller still reads the column",
+    },
+    {
+      name: "blocks when an earlier message starts with ALLOW",
+      messages: ["ALLOW: nothing yet. Checking the callers.", "BLOCK: a caller still reads the column"],
+      status: "blocked",
+      firstLine: "BLOCK: a caller still reads the column",
+    },
+    {
+      name: "allows when an earlier message mentions BLOCK",
+      messages: ["I looked for a reason to BLOCK: none so far. Checking the callers.", "ALLOW: the callers are updated"],
+      status: "allow",
+      firstLine: "ALLOW: the callers are updated",
+    },
+    {
+      name: "blocks when the last message mentions both without following the contract",
+      messages: ["I considered ALLOW: it is a small change.\n\nBLOCK: a caller still reads the column"],
+      status: "blocked",
+      firstLine: "BLOCK: a caller still reads the column",
+    },
+  ]) {
+    it(`stop-review hook ${name}`, () => {
+      const testEnv = createHookEnvironment();
+
+      try {
+        const stateDir = stateDirFor(testEnv.homeDir, testEnv.workspaceDir);
+        fs.mkdirSync(stateDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(stateDir, "config.json"),
+          JSON.stringify({ version: 1, stopReviewGate: true }, null, 2) + "\n",
+          "utf8"
+        );
+        writeStaleTurnBaseline(testEnv, "hook-session");
+
+        const result = runHook(
+          STOP_HOOK,
+          [],
+          {
+            cwd: testEnv.workspaceDir,
+            session_id: "hook-session",
+            last_assistant_message: "review me",
+          },
+          {
+            ...testEnv.env,
+            CLAUDE_REVIEW_MESSAGES: JSON.stringify(messages),
+          }
+        );
+
+        const snapshot = readStopReviewSnapshot(testEnv);
+        assert.equal(snapshot.status, status);
+        assert.equal(snapshot.firstLine, firstLine);
+        assert.equal(snapshot.rawOutput, messages.join(""));
+        if (status === "blocked") {
+          assert.equal(JSON.parse(result.stdout).decision, "block");
+        } else {
+          assert.equal(result.stdout.trim(), "");
+        }
+      } finally {
+        cleanupHookEnvironment(testEnv);
+      }
+    });
+  }
 
   it("stop-review hook allows stop to continue while noting a running same-session job", () => {
     const testEnv = createHookEnvironment();
